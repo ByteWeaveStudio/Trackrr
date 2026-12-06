@@ -5,18 +5,18 @@
 @theme {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
 
-  --color-background: #f7f8f7;
+  --color-background: #f7f8fa;
   --color-surface: #ffffff;
-  --color-foreground: #16201d;
-  --color-muted: #eef1ef;
-  --color-muted-foreground: #5d6a66;
-  --color-border: #dfe4e1;
-  --color-ring: #0f766e;
+  --color-foreground: #141a24;
+  --color-muted: #eff2f6;
+  --color-muted-foreground: #5b6474;
+  --color-border: #e0e4ea;
+  --color-ring: #2563eb;
 
-  --color-primary: #0f6b62;
-  --color-primary-hover: #0b5850;
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
   --color-primary-foreground: #ffffff;
-  --color-primary-soft: #e3f2ef;
+  --color-primary-soft: #eaf1fe;
 
   --color-destructive: #c2410c;
   --color-destructive-soft: #fdeee6;
@@ -30,7 +30,7 @@
   --radius-md: 8px;
   --radius-lg: 12px;
 
-  --shadow-card: 0 1px 2px rgb(16 24 20 / 0.04), 0 1px 3px rgb(16 24 20 / 0.06);
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 3px rgb(16 24 40 / 0.06);
 }
 
 @layer base {
