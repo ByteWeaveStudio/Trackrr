@@ -68,6 +68,107 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
     }
 
+    // ---------- record helpers (clients, vendors, projects, ...) ----------
+    function stampedCreate() {
+      return request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && stampedUpdate();
+    }
+
+    function createStampsUnchanged() {
+      return request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy;
+    }
+
+    function optText(v, max) {
+      return v is string && v.size() <= max;
+    }
+
+    function reqText(v, max) {
+      return v is string && v.size() >= 1 && v.size() <= max;
+    }
+
+    function isCurrency(v) {
+      return v is string && v.matches('^[A-Z]{3}$');
+    }
+
+    // Integer minor units, non-negative, within JS safe-integer range.
+    function isAmount(v) {
+      return v is int && v >= 0 && v <= 9007199254740991;
+    }
+
+    function isIsoDate(v) {
+      return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // Same currency as the org base must use rate 1; otherwise any positive rate.
+    function validFx(orgId, currency, rate) {
+      return isCurrency(currency) && rate is number && rate > 0
+        && (currency != get(orgPath(orgId)).data.baseCurrency || rate == 1);
+    }
+
+    function auditPath(orgId, auditId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/auditLog/$(auditId);
+    }
+
+    // Every write to an audited record must point lastAuditId at a brand-new
+    // audit entry, created in the same batch, describing this record.
+    function pairedWithAudit(orgId, entity, docId) {
+      let auditId = request.resource.data.lastAuditId;
+      return auditId is string
+        && (resource == null || auditId != resource.data.lastAuditId)
+        && !exists(auditPath(orgId, auditId))
+        && getAfter(auditPath(orgId, auditId)).data.entity == entity
+        && getAfter(auditPath(orgId, auditId)).data.entityId == docId;
+    }
+
+    function auditedCreate(orgId, entity, docId) {
+      return hasRole(orgId, 'member')
+        && stampedCreate()
+        && request.resource.data.archived == false
+        && pairedWithAudit(orgId, entity, docId);
+    }
+
+    function auditedUpdate(orgId, entity, docId) {
+      return hasRole(orgId, 'member')
+        && stampedUpdate()
+        && createStampsUnchanged()
+        && request.resource.data.archived is bool
+        && pairedWithAudit(orgId, entity, docId);
+    }
+
+    function validContact(orgId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['name', 'contactName', 'email', 'phone', 'address', 'taxId', 'currency', 'notes',
+             'archived', 'lastAuditId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && reqText(d.name, 120)
+        && optText(d.contactName, 120)
+        && optText(d.email, 200) && (d.email == '' || d.email.matches('^[^@\\s]+@[^@\\s]+$'))
+        && optText(d.phone, 40)
+        && optText(d.address, 500)
+        && optText(d.taxId, 60)
+        && isCurrency(d.currency)
+        && optText(d.notes, 2000);
+    }
+
+    function validProject(orgId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['name', 'description', 'clientId', 'currency', 'fxRateToBase', 'contractValue',
+             'budget', 'startDate', 'endDate', 'status', 'archived', 'lastAuditId',
+             'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && reqText(d.name, 120)
+        && optText(d.description, 2000)
+        && (d.clientId == null
+            || (d.clientId is string && exists(/databases/$(database)/documents/orgs/$(orgId)/clients/$(d.clientId))))
+        && validFx(orgId, d.currency, d.fxRateToBase)
+        && isAmount(d.contractValue)
+        && (d.budget == null || isAmount(d.budget))
+        && (d.startDate == null || isIsoDate(d.startDate))
+        && (d.endDate == null || isIsoDate(d.endDate))
+        && (d.startDate == null || d.endDate == null || d.endDate >= d.startDate)
+        && d.status in ['planned', 'active', 'on_hold', 'completed', 'cancelled'];
+    }
+
     // ---------- users ----------
     match /users/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
@@ -137,11 +238,52 @@ service cloud.firestore {
 
       match /settings/{settingId} {
         allow read: if isMember(orgId);
-        allow create: if isCreatingOrg(orgId) && settingId == 'categories'
+        allow create, update: if (isCreatingOrg(orgId) || hasRole(orgId, 'admin'))
+          && settingId == 'categories'
           && request.resource.data.keys().hasOnly(['expense'])
           && request.resource.data.expense is list
           && request.resource.data.expense.size() <= 100;
-        allow write: if hasRole(orgId, 'admin');
+        allow delete: if false;
+      }
+
+      // ---------- master data (audited; archived, never deleted) ----------
+      match /clients/{clientId} {
+        allow read: if isMember(orgId);
+        allow create: if validContact(orgId) && auditedCreate(orgId, 'clients', clientId);
+        allow update: if validContact(orgId) && auditedUpdate(orgId, 'clients', clientId);
+        allow delete: if false;
+      }
+
+      match /vendors/{vendorId} {
+        allow read: if isMember(orgId);
+        allow create: if validContact(orgId) && auditedCreate(orgId, 'vendors', vendorId);
+        allow update: if validContact(orgId) && auditedUpdate(orgId, 'vendors', vendorId);
+        allow delete: if false;
+      }
+
+      match /projects/{projectId} {
+        allow read: if isMember(orgId);
+        allow create: if validProject(orgId) && auditedCreate(orgId, 'projects', projectId);
+        allow update: if validProject(orgId) && auditedUpdate(orgId, 'projects', projectId);
+        allow delete: if false;
+      }
+
+      // ---------- audit log: append-only ----------
+      // An entry is only valid if the record it describes points back at it
+      // (lastAuditId) after the same batch, so entries can't be forged alone.
+      match /auditLog/{auditId} {
+        allow read: if isMember(orgId);
+        allow create: if hasRole(orgId, 'member')
+          && request.resource.data.keys().hasOnly(['entity', 'entityId', 'action', 'actorUid', 'actorName', 'at', 'changes'])
+          && request.resource.data.entity in ['clients', 'vendors', 'projects']
+          && request.resource.data.entityId is string
+          && request.resource.data.action in ['create', 'update', 'archive', 'restore']
+          && request.resource.data.actorUid == request.auth.uid
+          && (request.resource.data.actorName == null || optText(request.resource.data.actorName, 120))
+          && request.resource.data.at == request.time
+          && request.resource.data.changes is map
+          && getAfter(/databases/$(database)/documents/orgs/$(orgId)/$(request.resource.data.entity)/$(request.resource.data.entityId)).data.lastAuditId == auditId;
+        allow update, delete: if false;
       }
     }
   }

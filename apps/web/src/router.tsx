@@ -9,6 +9,13 @@ import { NotFoundPage } from '@/pages/NotFoundPage'
 import { OnboardingPage } from '@/pages/OnboardingPage'
 import { RootRedirect } from '@/pages/RootRedirect'
 import { SectionPage } from '@/pages/SectionPage'
+import { ContactDetailPage } from '@/features/contacts/ContactDetailPage'
+import { ContactsPage } from '@/features/contacts/ContactsPage'
+import { ProjectDetailPage } from '@/features/projects/ProjectDetailPage'
+import { ProjectsPage } from '@/features/projects/ProjectsPage'
+import { SettingsPage } from '@/features/settings/SettingsPage'
+
+const BUILT = new Set(['projects', 'clients', 'vendors', 'settings'])
 
 export const router = createBrowserRouter([
   {
@@ -29,7 +36,17 @@ export const router = createBrowserRouter([
         element: <OrgLayout />,
         children: [
           { index: true, element: <Navigate to="dashboard" replace /> },
-          ...ALL_NAV_ITEMS.map((item) => ({ path: item.path, element: <SectionPage item={item} /> })),
+          { path: 'projects', element: <ProjectsPage /> },
+          { path: 'projects/:id', element: <ProjectDetailPage /> },
+          { path: 'clients', element: <ContactsPage key="clients" kind="clients" /> },
+          { path: 'clients/:id', element: <ContactDetailPage key="clients" kind="clients" /> },
+          { path: 'vendors', element: <ContactsPage key="vendors" kind="vendors" /> },
+          { path: 'vendors/:id', element: <ContactDetailPage key="vendors" kind="vendors" /> },
+          { path: 'settings', element: <SettingsPage /> },
+          ...ALL_NAV_ITEMS.filter((item) => !BUILT.has(item.path)).map((item) => ({
+            path: item.path,
+            element: <SectionPage item={item} />,
+          })),
         ],
       },
     ],

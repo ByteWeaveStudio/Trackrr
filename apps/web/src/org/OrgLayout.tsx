@@ -10,6 +10,7 @@ import { AppShell } from '@/layout/AppShell'
 import { db } from '@/lib/firebase'
 import { setLastOrg } from '@/lib/lastOrg'
 import { useMemberships } from './MembershipsProvider'
+import { OrgDataProvider } from './OrgDataProvider'
 import { OrgProvider, useOrgLoader } from './OrgProvider'
 
 export function OrgLayout() {
@@ -50,7 +51,9 @@ export function OrgLayout() {
 
   return (
     <OrgProvider org={state.org}>
-      <AppShell />
+      <OrgDataProvider orgId={orgId}>
+        <AppShell />
+      </OrgDataProvider>
     </OrgProvider>
   )
 }
