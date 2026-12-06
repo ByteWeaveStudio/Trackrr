@@ -1,0 +1,148 @@
+rules_version = '2';
+
+// Trackrr Firestore security rules.
+// Tenancy: every tenant document lives under /orgs/{orgId}. Access is granted by
+// the caller's membership doc at /orgs/{orgId}/members/{uid}. Anything not
+// matched explicitly below is denied.
+//
+// The project runs on the Spark plan (no Cloud Functions), so every write comes
+// from the client. Multi-document invariants are enforced here with batch-aware
+// checks (getAfter / existsAfter) instead of server code.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function memberPath(orgId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid);
+    }
+
+    function isMember(orgId) {
+      return signedIn() && exists(memberPath(orgId));
+    }
+
+    function roleRank(role) {
+      return role == 'owner' ? 3
+        : role == 'admin' ? 2
+        : role == 'member' ? 1
+        : role == 'viewer' ? 0
+        : -1;
+    }
+
+    function hasRole(orgId, minRole) {
+      return isMember(orgId)
+        && roleRank(get(memberPath(orgId)).data.role) >= roleRank(minRole);
+    }
+
+    function orgPath(orgId) {
+      return /databases/$(database)/documents/orgs/$(orgId);
+    }
+
+    // True while the caller is creating this org in the current batch: the org
+    // doesn't exist yet, but will afterwards, created by the caller.
+    function isCreatingOrg(orgId) {
+      return signedIn()
+        && !exists(orgPath(orgId))
+        && existsAfter(orgPath(orgId))
+        && getAfter(orgPath(orgId)).data.createdBy == request.auth.uid;
+    }
+
+    function validOrgFields() {
+      let d = request.resource.data;
+      return d.name is string && d.name.size() >= 2 && d.name.size() <= 80
+        && d.timezone is string && d.timezone.size() > 0 && d.timezone.size() <= 64
+        && d.fiscalYearStart is int && d.fiscalYearStart >= 1 && d.fiscalYearStart <= 12
+        && d.invoicePrefix is string && d.invoicePrefix.size() <= 12
+        && d.get('logoPath', null) == null;
+    }
+
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function stampedUpdate() {
+      return request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['displayName', 'email', 'defaultOrgId', 'updatedAt'])
+        && (request.resource.data.get('defaultOrgId', null) == null
+            || existsAfter(/databases/$(database)/documents/orgs/$(request.resource.data.defaultOrgId)/members/$(request.auth.uid)));
+      allow delete: if false;
+    }
+
+    // A user may list their own memberships across orgs (org switcher).
+    // Query must filter on uid == request.auth.uid.
+    match /{path=**}/members/{memberUid} {
+      allow read: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // ---------- orgs ----------
+    match /orgs/{orgId} {
+      allow read: if isMember(orgId);
+
+      // Created by the onboarding batch together with the owner membership,
+      // invoice counter and settings. baseCurrency is immutable afterwards
+      // because the fx rate stored on every transaction is relative to it.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['name', 'baseCurrency', 'timezone', 'fiscalYearStart',
+             'invoicePrefix', 'logoPath', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && request.resource.data.keys().hasAll(['name', 'baseCurrency', 'timezone', 'fiscalYearStart',
+             'invoicePrefix', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && stampedUpdate()
+        && request.resource.data.baseCurrency is string
+        && request.resource.data.baseCurrency.matches('^[A-Z]{3}$')
+        && validOrgFields()
+        // the owner membership must be written in the same batch
+        && getAfter(memberPath(orgId)).data.role == 'owner';
+      allow delete: if false;
+      allow update: if hasRole(orgId, 'admin')
+        && changedOnly(['name', 'timezone', 'fiscalYearStart', 'invoicePrefix', 'logoPath', 'updatedAt', 'updatedBy'])
+        && stampedUpdate()
+        && validOrgFields();
+
+      // Owner bootstrap only, for now. Invites and role changes arrive in phase 6.
+      match /members/{memberUid} {
+        allow read: if isMember(orgId);
+        allow create: if isCreatingOrg(orgId)
+          && memberUid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['uid', 'role', 'email', 'displayName', 'joinedAt'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.role == 'owner'
+          && request.resource.data.email == request.auth.token.get('email', null)
+          && (request.resource.data.displayName == null
+              || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100))
+          && request.resource.data.joinedAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // Invoice counter: initialised at org creation. Increment rules (paired with
+      // invoice number reservations) arrive in phase 2.
+      match /counters/{counterId} {
+        allow read: if isMember(orgId);
+        allow create: if isCreatingOrg(orgId)
+          && counterId == 'invoice'
+          && request.resource.data == {'next': 1};
+        allow update, delete: if false;
+      }
+
+      match /settings/{settingId} {
+        allow read: if isMember(orgId);
+        allow create: if isCreatingOrg(orgId) && settingId == 'categories'
+          && request.resource.data.keys().hasOnly(['expense'])
+          && request.resource.data.expense is list
+          && request.resource.data.expense.size() <= 100;
+        allow write: if hasRole(orgId, 'admin');
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "trackrr",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "tests/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w web",
+    "emulators": "firebase emulators:start --export-on-exit=.emulator-data $([ -f .emulator-data/firebase-export-metadata.json ] && echo --import=.emulator-data)",
+    "build": "npm run build -w web",
+    "test": "npm run test -w @trackrr/core",
+    "test:rules": "firebase emulators:exec --project demo-trackrr-rules --only firestore \"npm run test -w rules-tests\"",
+    "test:all": "npm test && npm run test:rules",
+    "typecheck": "npm run typecheck -w @trackrr/core && tsc -b apps/web"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7"
+  }
+}

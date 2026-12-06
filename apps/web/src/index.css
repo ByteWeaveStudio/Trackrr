@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+
+/* Design tokens. Semantic names so components never hard-code palette values. */
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  --color-background: #f7f8f7;
+  --color-surface: #ffffff;
+  --color-foreground: #16201d;
+  --color-muted: #eef1ef;
+  --color-muted-foreground: #5d6a66;
+  --color-border: #dfe4e1;
+  --color-ring: #0f766e;
+
+  --color-primary: #0f6b62;
+  --color-primary-hover: #0b5850;
+  --color-primary-foreground: #ffffff;
+  --color-primary-soft: #e3f2ef;
+
+  --color-destructive: #c2410c;
+  --color-destructive-soft: #fdeee6;
+
+  /* money semantics */
+  --color-positive: #15803d;
+  --color-negative: #b91c1c;
+  --color-warning: #b45309;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  --shadow-card: 0 1px 2px rgb(16 24 20 / 0.04), 0 1px 3px rgb(16 24 20 / 0.06);
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+  /* Figures line up in tables and KPI cards. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}

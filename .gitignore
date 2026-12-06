@@ -1,0 +1,11 @@
+node_modules/
+dist/
+lib/
+*.tsbuildinfo
+.env.local
+.env.*.local
+.firebase/
+.emulator-data/
+*-debug.log
+.DS_Store
+coverage/
