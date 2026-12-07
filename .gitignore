@@ -1,6 +1,5 @@
 node_modules/
 dist/
-lib/
 *.tsbuildinfo
 .env.local
 .env.*.local
@@ -9,3 +8,7 @@ lib/
 *-debug.log
 .DS_Store
 coverage/
+
+# local planning docs
+idea.md
+PLAN.md

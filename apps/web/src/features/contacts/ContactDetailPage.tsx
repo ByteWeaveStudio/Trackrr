@@ -1,5 +1,5 @@
-import { can, formatIsoDate, sumInBase } from '@trackrr/core'
-import { Archive, ArchiveRestore, FolderKanban, Pencil, SearchX } from 'lucide-react'
+import { can, formatIsoDate, summarizeReceivables, sumInBase } from '@trackrr/core'
+import { Archive, ArchiveRestore, FileText, FolderKanban, Pencil, Plus, SearchX } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -18,6 +18,8 @@ import { setArchived } from '@/lib/mutations'
 import { friendlyError } from '@/lib/utils'
 import { useOrgData } from '@/org/OrgDataProvider'
 import { useOrg } from '@/org/OrgProvider'
+import { useToday } from '@/org/useToday'
+import { InvoicesTable } from '@/features/invoices/InvoicesTable'
 import { ContactFormSheet } from './ContactFormSheet'
 import { CONTACT_FIELD_LABELS, CONTACT_KINDS, type ContactKind } from './kinds'
 
@@ -26,6 +28,7 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
   const org = useOrg()
   const user = useUser()
   const data = useOrgData()
+  const today = useToday()
   const navigate = useNavigate()
   const meta = CONTACT_KINDS[kind]
   const [editing, setEditing] = useState(false)
@@ -47,6 +50,8 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
 
   const projects = kind === 'clients' ? data.projects.filter((p) => p.clientId === contact.id) : []
   const liveProjects = projects.filter((p) => !p.archived)
+  const clientInvoices = kind === 'clients' ? data.invoices.filter((i) => i.clientId === contact.id) : []
+  const rec = summarizeReceivables(clientInvoices, org.baseCurrency, today)
 
   return (
     <div>
@@ -75,16 +80,18 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
         <div className="space-y-6 lg:col-span-2">
           {kind === 'clients' ? (
             <>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                <StatCard label="Projects" value={<span className="tabular">{liveProjects.length}</span>} />
-                <StatCard
-                  label="Active"
-                  value={<span className="tabular">{liveProjects.filter((p) => p.status === 'active').length}</span>}
-                />
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                 <StatCard
                   label="Contract value"
                   value={<Money amount={sumInBase(liveProjects, (p) => p.contractValue, org.baseCurrency)} currency={org.baseCurrency} />}
-                  hint={`in ${org.baseCurrency}`}
+                  hint={`${liveProjects.length} project${liveProjects.length === 1 ? '' : 's'}`}
+                />
+                <StatCard label="Invoiced" value={<Money amount={rec.invoiced} currency={org.baseCurrency} />} />
+                <StatCard label="Received" value={<Money amount={rec.received} currency={org.baseCurrency} />} />
+                <StatCard
+                  label="Outstanding"
+                  value={<Money amount={rec.outstanding} currency={org.baseCurrency} />}
+                  hint={rec.overdue ? <span className="text-negative">{`${rec.overdueCount} overdue`}</span> : undefined}
                 />
               </div>
               <section>
@@ -130,6 +137,24 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
                       cell: (p) => <Money amount={p.contractValue} currency={p.currency} />,
                     },
                   ]}
+                />
+              </section>
+              <section>
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold">Invoices</h2>
+                  {canEdit && !contact.archived ? (
+                    <Button variant="secondary" size="sm" asChild>
+                      <Link to={`/o/${org.id}/receivables/new?client=${contact.id}`}>
+                        <Plus />
+                        New invoice
+                      </Link>
+                    </Button>
+                  ) : null}
+                </div>
+                <InvoicesTable
+                  invoices={clientInvoices}
+                  showClient={false}
+                  empty={<EmptyState icon={FileText} title="No invoices yet" description={`Invoices for ${contact.name} will appear here.`} />}
                 />
               </section>
             </>

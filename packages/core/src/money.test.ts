@@ -62,6 +62,7 @@ describe('formatMoney', () => {
   it('formats with currency symbol', () => {
     expect(formatMoney(123450, 'USD', { locale: 'en-US' })).toBe('$1,234.50');
     expect(formatMoney(500, 'JPY', { locale: 'en-US' })).toBe('¥500');
+    expect(formatMoney(123450, 'INR', { locale: 'en-US', display: 'code' }).replace(/\s/g, ' ')).toBe('INR 1,234.50');
   });
   it('rejects non-integer amounts', () => {
     expect(() => formatMoney(1.5, 'USD')).toThrow();

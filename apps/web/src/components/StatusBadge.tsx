@@ -1,4 +1,4 @@
-import { PROJECT_STATUS_LABELS, type ProjectStatus } from '@trackrr/core'
+import { INVOICE_STATUS_LABELS, PROJECT_STATUS_LABELS, type InvoiceStatus, type ProjectStatus } from '@trackrr/core'
 import { Badge } from './ui/badge'
 
 const TONE: Record<ProjectStatus, 'blue' | 'green' | 'amber' | 'neutral' | 'red'> = {
@@ -15,4 +15,17 @@ export function ProjectStatusBadge({ status }: { status: ProjectStatus }) {
 
 export function ArchivedBadge() {
   return <Badge tone="slate">Archived</Badge>
+}
+
+const INVOICE_TONE: Record<InvoiceStatus, 'blue' | 'green' | 'amber' | 'neutral' | 'red' | 'slate'> = {
+  draft: 'neutral',
+  unpaid: 'blue',
+  partially_paid: 'amber',
+  overdue: 'red',
+  paid: 'green',
+  void: 'slate',
+}
+
+export function InvoiceStatusBadge({ status }: { status: InvoiceStatus }) {
+  return <Badge tone={INVOICE_TONE[status]}>{INVOICE_STATUS_LABELS[status]}</Badge>
 }

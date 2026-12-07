@@ -30,6 +30,12 @@ export interface Org extends AuditFields {
   fiscalYearStart: number;
   invoicePrefix: string;
   logoPath: string | null;
+  /** "From" details printed on invoices. Optional; '' when unset. */
+  billingAddress?: string;
+  billingEmail?: string;
+  billingPhone?: string;
+  taxId?: string;
+  paymentInstructions?: string;
 }
 
 export interface Member {
@@ -105,9 +111,9 @@ export interface ProjectFields {
 
 export type Project = ProjectFields & Audited;
 
-export const AUDIT_ENTITIES = ['clients', 'vendors', 'projects'] as const;
+export const AUDIT_ENTITIES = ['clients', 'vendors', 'projects', 'invoices', 'payments'] as const;
 export type AuditEntity = (typeof AUDIT_ENTITIES)[number];
-export type AuditAction = 'create' | 'update' | 'archive' | 'restore';
+export type AuditAction = 'create' | 'update' | 'archive' | 'restore' | 'issue' | 'void';
 
 export interface AuditEntry {
   entity: AuditEntity;
@@ -117,4 +123,92 @@ export interface AuditEntry {
   actorName: string | null;
   at: unknown;
   changes: Record<string, { from: unknown; to: unknown }>;
+}
+
+// ---------------------------------------------------------------------------
+// Receivables
+// ---------------------------------------------------------------------------
+
+export interface InvoiceLine {
+  description: string;
+  /** Up to 3 decimal places. */
+  quantity: number;
+  /** Integer minor units per unit. */
+  unitPrice: number;
+  /** Integer minor units: roundHalfEven(quantity × unitPrice). */
+  amount: number;
+}
+
+/** Fields editable while an invoice is a draft. */
+export interface InvoiceContent {
+  clientId: string;
+  projectId: string | null;
+  currency: string;
+  fxRateToBase: number;
+  issueDate: string;
+  dueDate: string;
+  lineItems: InvoiceLine[];
+  subtotal: number;
+  discount: number;
+  /** Percentage, 0–100, up to 2 decimals. Applied after discount. */
+  taxRate: number;
+  taxAmount: number;
+  total: number;
+  notes: string;
+}
+
+export type InvoiceState = 'draft' | 'issued' | 'void';
+
+export interface Invoice extends InvoiceContent, AuditFields {
+  status: InvoiceState;
+  /** Formatted number (prefix + zero-padded seq); null while draft. */
+  number: string | null;
+  seq: number | null;
+  /** Running total of non-void payments; rules keep it in step with payments. */
+  amountPaid: number;
+  /** Last payment change: "<paymentId>" or "<paymentId>:void". */
+  paymentEvent: string | null;
+  issuedAt: unknown;
+  voidedAt: unknown;
+  lastAuditId: string;
+}
+
+/** What users see: stored state plus payment/due-date derived states. */
+export type InvoiceStatus = 'draft' | 'unpaid' | 'partially_paid' | 'overdue' | 'paid' | 'void';
+
+export const INVOICE_STATUS_LABELS: Record<InvoiceStatus, string> = {
+  draft: 'Draft',
+  unpaid: 'Unpaid',
+  partially_paid: 'Partially paid',
+  overdue: 'Overdue',
+  paid: 'Paid',
+  void: 'Void',
+};
+
+export const PAYMENT_METHODS = ['bank_transfer', 'card', 'upi', 'cash', 'cheque', 'other'] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  bank_transfer: 'Bank transfer',
+  card: 'Card',
+  upi: 'UPI',
+  cash: 'Cash',
+  cheque: 'Cheque',
+  other: 'Other',
+};
+
+export interface Payment extends AuditFields {
+  direction: 'in' | 'out';
+  invoiceId: string | null;
+  billId: string | null;
+  /** Integer minor units, > 0, in the parent document's currency. */
+  amount: number;
+  currency: string;
+  date: string;
+  method: PaymentMethod;
+  reference: string;
+  notes: string;
+  voided: boolean;
+  voidedAt: unknown;
+  lastAuditId: string;
 }

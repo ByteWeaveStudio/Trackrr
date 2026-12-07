@@ -35,4 +35,6 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   update: 'updated',
   archive: 'archived',
   restore: 'restored',
+  issue: 'issued',
+  void: 'voided',
 };

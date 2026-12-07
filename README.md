@@ -1,6 +1,6 @@
 # Trackrr
 
-Project finance management for freelancers, agencies and small businesses: revenue, expenses, receivables, payables and profitability per project. See [`idea.md`](idea.md) for the brief and [`PLAN.md`](PLAN.md) for architecture and the phased build plan.
+Project finance management for freelancers, agencies and small businesses: revenue, expenses, receivables, payables and profitability per project.
 
 ## Stack
 
@@ -50,7 +50,7 @@ Still needed before using the real project:
 1. **Authentication → Sign-in method** (console): enable *Email/Password* and *Google*.
 2. `firebase deploy --only hosting` when you want it online.
 
-Spark limits to keep in mind: 50k reads / 20k writes per day across all users. See `PLAN.md` §7.
+Spark limits to keep in mind: 50k reads / 20k writes per day across all users.
 
 ## Conventions
 

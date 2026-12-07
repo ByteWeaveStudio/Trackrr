@@ -1,9 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import {
+  billingSettingsSchema,
   can,
   categoryNameSchema,
   currencyName,
   orgSettingsSchema,
+  type BillingSettingsInput,
   type Member,
   type OrgSettingsInput,
   type WithId,
@@ -19,7 +21,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Field } from '@/components/ui/field'
-import { Input, NativeSelect } from '@/components/ui/input'
+import { Input, NativeSelect, Textarea } from '@/components/ui/input'
 import { db } from '@/lib/firebase'
 import { friendlyError } from '@/lib/utils'
 import { useOrg } from '@/org/OrgProvider'
@@ -110,6 +112,78 @@ function OrganizationForm({ readOnly }: { readOnly: boolean }) {
           </div>
           <Field id="invoicePrefix" label="Invoice number prefix" error={errors.invoicePrefix?.message} hint="e.g. INV- gives INV-0001.">
             <Input id="invoicePrefix" className="max-w-40" {...register('invoicePrefix')} />
+          </Field>
+        </fieldset>
+        {!readOnly ? (
+          <div className="flex justify-end">
+            <Button type="submit" loading={isSubmitting} disabled={!isDirty}>
+              Save
+            </Button>
+          </div>
+        ) : null}
+      </form>
+    </Card>
+  )
+}
+
+function BillingForm({ readOnly }: { readOnly: boolean }) {
+  const org = useOrg()
+  const user = useUser()
+  const values = (): BillingSettingsInput => ({
+    billingAddress: org.billingAddress ?? '',
+    billingEmail: org.billingEmail ?? '',
+    billingPhone: org.billingPhone ?? '',
+    taxId: org.taxId ?? '',
+    paymentInstructions: org.paymentInstructions ?? '',
+  })
+  const { register, handleSubmit, reset, formState } = useForm<BillingSettingsInput>({
+    resolver: zodResolver(billingSettingsSchema),
+    defaultValues: values(),
+  })
+  const { errors, isSubmitting, isDirty } = formState
+
+  useEffect(() => {
+    if (!isDirty) reset(values())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [org.billingAddress, org.billingEmail, org.billingPhone, org.taxId, org.paymentInstructions])
+
+  return (
+    <Card className="p-5">
+      <form
+        noValidate
+        className="space-y-4"
+        onSubmit={handleSubmit(async (v) => {
+          try {
+            await updateDoc(doc(db, 'orgs', org.id), { ...v, updatedAt: serverTimestamp(), updatedBy: user.uid })
+            reset(v)
+            toast.success('Invoice details updated')
+          } catch (err) {
+            toast.error(friendlyError(err))
+          }
+        })}
+      >
+        <fieldset disabled={readOnly} className="space-y-4">
+          <Field id="billingAddress" label="Address" error={errors.billingAddress?.message}>
+            <Textarea id="billingAddress" rows={3} {...register('billingAddress')} />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field id="billingEmail" label="Email" error={errors.billingEmail?.message}>
+              <Input id="billingEmail" type="email" aria-invalid={!!errors.billingEmail} {...register('billingEmail')} />
+            </Field>
+            <Field id="billingPhone" label="Phone" error={errors.billingPhone?.message}>
+              <Input id="billingPhone" type="tel" {...register('billingPhone')} />
+            </Field>
+          </div>
+          <Field id="orgTaxId" label="Tax ID" hint="GSTIN, VAT number, EIN…" error={errors.taxId?.message}>
+            <Input id="orgTaxId" className="max-w-xs" {...register('taxId')} />
+          </Field>
+          <Field
+            id="paymentInstructions"
+            label="Payment instructions"
+            hint="Bank details, UPI ID or payment link, printed on every invoice."
+            error={errors.paymentInstructions?.message}
+          >
+            <Textarea id="paymentInstructions" rows={4} {...register('paymentInstructions')} />
           </Field>
         </fieldset>
         {!readOnly ? (
@@ -262,6 +336,9 @@ export function SettingsPage() {
       />
       <Section title="Organization" description="Name, timezone and numbering used across the app.">
         <OrganizationForm readOnly={readOnly} />
+      </Section>
+      <Section title="Invoice details" description="Your business details and how clients should pay, printed on invoices.">
+        <BillingForm readOnly={readOnly} />
       </Section>
       <Section title="Expense categories" description="Used to group expenses in reports.">
         <Categories readOnly={readOnly} />

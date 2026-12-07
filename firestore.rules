@@ -56,7 +56,12 @@ service cloud.firestore {
         && d.timezone is string && d.timezone.size() > 0 && d.timezone.size() <= 64
         && d.fiscalYearStart is int && d.fiscalYearStart >= 1 && d.fiscalYearStart <= 12
         && d.invoicePrefix is string && d.invoicePrefix.size() <= 12
-        && d.get('logoPath', null) == null;
+        && d.get('logoPath', null) == null
+        && optText(d.get('billingAddress', ''), 500)
+        && optText(d.get('billingEmail', ''), 200)
+        && optText(d.get('billingPhone', ''), 40)
+        && optText(d.get('taxId', ''), 60)
+        && optText(d.get('paymentInstructions', ''), 1000);
     }
 
     function changedOnly(keys) {
@@ -137,6 +142,132 @@ service cloud.firestore {
         && pairedWithAudit(orgId, entity, docId);
     }
 
+    // ---------- receivables helpers ----------
+    function invoicePath(orgId, invoiceId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/invoices/$(invoiceId);
+    }
+
+    function paymentPath(orgId, paymentId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/payments/$(paymentId);
+    }
+
+    function counterPath(orgId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/counters/invoice;
+    }
+
+    function numberPath(orgId, seq) {
+      return /databases/$(database)/documents/orgs/$(orgId)/invoiceNumbers/$(string(seq));
+    }
+
+    // Mirrors formatInvoiceNumber() in packages/core.
+    function pad4(n) {
+      return n < 10 ? '000' + string(n)
+        : n < 100 ? '00' + string(n)
+        : n < 1000 ? '0' + string(n)
+        : string(n);
+    }
+
+    // Content checks shared by every invoice write. Line-item arithmetic can't be
+    // re-done in rules (no loops), but totals must be internally consistent.
+    function validInvoiceContent(orgId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['clientId', 'projectId', 'currency', 'fxRateToBase', 'issueDate', 'dueDate',
+             'lineItems', 'subtotal', 'discount', 'taxRate', 'taxAmount', 'total', 'notes',
+             'status', 'number', 'seq', 'amountPaid', 'paymentEvent', 'issuedAt', 'voidedAt', 'lastAuditId',
+             'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && d.clientId is string
+        && exists(/databases/$(database)/documents/orgs/$(orgId)/clients/$(d.clientId))
+        && (d.projectId == null
+            || (d.projectId is string && exists(/databases/$(database)/documents/orgs/$(orgId)/projects/$(d.projectId))))
+        && validFx(orgId, d.currency, d.fxRateToBase)
+        && isIsoDate(d.issueDate) && isIsoDate(d.dueDate) && d.dueDate >= d.issueDate
+        && d.lineItems is list && d.lineItems.size() >= 1 && d.lineItems.size() <= 50
+        && isAmount(d.subtotal) && isAmount(d.discount) && d.discount <= d.subtotal
+        && d.taxRate is number && d.taxRate >= 0 && d.taxRate <= 100
+        && isAmount(d.taxAmount) && isAmount(d.total) && d.total > 0
+        && d.total == d.subtotal - d.discount + d.taxAmount
+        && optText(d.notes, 2000)
+        && isAmount(d.amountPaid) && d.amountPaid <= d.total;
+    }
+
+    function isPristineDraft() {
+      let d = request.resource.data;
+      return d.status == 'draft' && d.number == null && d.seq == null && d.amountPaid == 0
+        && d.paymentEvent == null && d.issuedAt == null && d.voidedAt == null;
+    }
+
+    function editDraft(orgId, invoiceId) {
+      return resource.data.status == 'draft'
+        && isPristineDraft()
+        && pairedWithAudit(orgId, 'invoices', invoiceId);
+    }
+
+    // draft → issued: takes the next number, reserved in invoiceNumbers/{seq}
+    // in the same transaction as the counter bump.
+    function issueInvoice(orgId, invoiceId) {
+      let d = request.resource.data;
+      return resource.data.status == 'draft' && d.status == 'issued'
+        && changedOnly(['status', 'number', 'seq', 'issueDate', 'dueDate', 'issuedAt', 'updatedAt', 'updatedBy', 'lastAuditId'])
+        && d.seq is int && d.seq >= 1
+        && d.number == get(orgPath(orgId)).data.invoicePrefix + pad4(d.seq)
+        && d.issuedAt == request.time
+        && !exists(numberPath(orgId, d.seq))
+        && getAfter(numberPath(orgId, d.seq)).data.invoiceId == invoiceId
+        && pairedWithAudit(orgId, 'invoices', invoiceId);
+    }
+
+    // issued → void, only while nothing has been paid.
+    function voidInvoice(orgId, invoiceId) {
+      return resource.data.status == 'issued' && request.resource.data.status == 'void'
+        && resource.data.amountPaid == 0
+        && changedOnly(['status', 'voidedAt', 'updatedAt', 'updatedBy', 'lastAuditId'])
+        && request.resource.data.voidedAt == request.time
+        && pairedWithAudit(orgId, 'invoices', invoiceId);
+    }
+
+    // amountPaid may only move together with exactly one payment change in the
+    // same batch: a new payment ("<id>") or a payment being voided ("<id>:void").
+    function paymentChange(orgId, invoiceId) {
+      let ev = request.resource.data.paymentEvent;
+      return resource.data.status == 'issued' && request.resource.data.status == 'issued'
+        && changedOnly(['amountPaid', 'paymentEvent', 'updatedAt', 'updatedBy'])
+        && ev is string && ev != resource.data.paymentEvent
+        && ((!ev.matches('^.*:void$') && paymentRecorded(orgId, invoiceId, ev))
+            || (ev.matches('^[^:]+:void$') && paymentVoided(orgId, invoiceId, ev.split(':')[0])));
+    }
+
+    function paymentRecorded(orgId, invoiceId, pid) {
+      return !exists(paymentPath(orgId, pid))
+        && getAfter(paymentPath(orgId, pid)).data.invoiceId == invoiceId
+        && getAfter(paymentPath(orgId, pid)).data.voided == false
+        && request.resource.data.amountPaid == resource.data.amountPaid + getAfter(paymentPath(orgId, pid)).data.amount;
+    }
+
+    function paymentVoided(orgId, invoiceId, pid) {
+      return get(paymentPath(orgId, pid)).data.invoiceId == invoiceId
+        && get(paymentPath(orgId, pid)).data.voided == false
+        && getAfter(paymentPath(orgId, pid)).data.voided == true
+        && request.resource.data.amountPaid == resource.data.amountPaid - get(paymentPath(orgId, pid)).data.amount;
+    }
+
+    function validIncomingPayment(orgId, paymentId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['direction', 'invoiceId', 'billId', 'amount', 'currency', 'date', 'method', 'reference',
+             'notes', 'voided', 'voidedAt', 'lastAuditId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && d.direction == 'in' && d.invoiceId is string && d.billId == null
+        && d.amount is int && d.amount > 0
+        && isIsoDate(d.date)
+        && d.method in ['bank_transfer', 'card', 'upi', 'cash', 'cheque', 'other']
+        && optText(d.reference, 120) && optText(d.notes, 1000)
+        && d.voided == false && d.voidedAt == null
+        && get(invoicePath(orgId, d.invoiceId)).data.status == 'issued'
+        && d.currency == get(invoicePath(orgId, d.invoiceId)).data.currency
+        && getAfter(invoicePath(orgId, d.invoiceId)).data.paymentEvent == paymentId
+        && getAfter(invoicePath(orgId, d.invoiceId)).data.amountPaid
+             == get(invoicePath(orgId, d.invoiceId)).data.amountPaid + d.amount
+        && getAfter(invoicePath(orgId, d.invoiceId)).data.amountPaid <= get(invoicePath(orgId, d.invoiceId)).data.total;
+    }
+
     function validContact(orgId) {
       let d = request.resource.data;
       return d.keys().hasOnly(['name', 'contactName', 'email', 'phone', 'address', 'taxId', 'currency', 'notes',
@@ -207,7 +338,8 @@ service cloud.firestore {
         && getAfter(memberPath(orgId)).data.role == 'owner';
       allow delete: if false;
       allow update: if hasRole(orgId, 'admin')
-        && changedOnly(['name', 'timezone', 'fiscalYearStart', 'invoicePrefix', 'logoPath', 'updatedAt', 'updatedBy'])
+        && changedOnly(['name', 'timezone', 'fiscalYearStart', 'invoicePrefix', 'logoPath', 'updatedAt', 'updatedBy',
+             'billingAddress', 'billingEmail', 'billingPhone', 'taxId', 'paymentInstructions'])
         && stampedUpdate()
         && validOrgFields();
 
@@ -226,14 +358,20 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // Invoice counter: initialised at org creation. Increment rules (paired with
-      // invoice number reservations) arrive in phase 2.
+      // Invoice counter: initialised at org creation.
       match /counters/{counterId} {
         allow read: if isMember(orgId);
         allow create: if isCreatingOrg(orgId)
           && counterId == 'invoice'
           && request.resource.data == {'next': 1};
-        allow update, delete: if false;
+        // +1 only, and only alongside the reservation of the number it hands out.
+        allow update: if hasRole(orgId, 'member')
+          && counterId == 'invoice'
+          && request.resource.data.keys().hasOnly(['next'])
+          && request.resource.data.next == resource.data.next + 1
+          && !exists(numberPath(orgId, resource.data.next))
+          && existsAfter(numberPath(orgId, resource.data.next));
+        allow delete: if false;
       }
 
       match /settings/{settingId} {
@@ -268,6 +406,61 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // ---------- receivables ----------
+      match /invoices/{invoiceId} {
+        allow read: if isMember(orgId);
+        allow create: if hasRole(orgId, 'member')
+          && validInvoiceContent(orgId)
+          && request.resource.data.keys().hasAll(['clientId', 'projectId', 'currency', 'fxRateToBase', 'issueDate',
+               'dueDate', 'lineItems', 'subtotal', 'discount', 'taxRate', 'taxAmount', 'total', 'notes', 'status',
+               'number', 'seq', 'amountPaid', 'paymentEvent', 'issuedAt', 'voidedAt', 'lastAuditId',
+               'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+          && stampedCreate()
+          && isPristineDraft()
+          && pairedWithAudit(orgId, 'invoices', invoiceId);
+        allow update: if hasRole(orgId, 'member')
+          && stampedUpdate()
+          && createStampsUnchanged()
+          && validInvoiceContent(orgId)
+          && (editDraft(orgId, invoiceId)
+              || issueInvoice(orgId, invoiceId)
+              || voidInvoice(orgId, invoiceId)
+              || paymentChange(orgId, invoiceId));
+        // Drafts have no number and no payments, so they can simply be deleted.
+        allow delete: if hasRole(orgId, 'member') && resource.data.status == 'draft';
+      }
+
+      // One doc per issued number; creating it is what makes a number unique.
+      match /invoiceNumbers/{seq} {
+        allow read: if isMember(orgId);
+        allow create: if hasRole(orgId, 'member')
+          && request.resource.data.keys().hasOnly(['invoiceId'])
+          && request.resource.data.invoiceId is string
+          && string(int(seq)) == seq
+          && int(seq) == get(counterPath(orgId)).data.next
+          && getAfter(counterPath(orgId)).data.next == int(seq) + 1
+          && getAfter(invoicePath(orgId, request.resource.data.invoiceId)).data.seq == int(seq)
+          && getAfter(invoicePath(orgId, request.resource.data.invoiceId)).data.status == 'issued';
+        allow update, delete: if false;
+      }
+
+      match /payments/{paymentId} {
+        allow read: if isMember(orgId);
+        allow create: if hasRole(orgId, 'member')
+          && validIncomingPayment(orgId, paymentId)
+          && stampedCreate()
+          && pairedWithAudit(orgId, 'payments', paymentId);
+        // Payments are never edited: only voided (then re-recorded if needed).
+        allow update: if hasRole(orgId, 'member')
+          && resource.data.voided == false && request.resource.data.voided == true
+          && changedOnly(['voided', 'voidedAt', 'updatedAt', 'updatedBy', 'lastAuditId'])
+          && request.resource.data.voidedAt == request.time
+          && stampedUpdate()
+          && getAfter(invoicePath(orgId, resource.data.invoiceId)).data.paymentEvent == paymentId + ':void'
+          && pairedWithAudit(orgId, 'payments', paymentId);
+        allow delete: if false;
+      }
+
       // ---------- audit log: append-only ----------
       // An entry is only valid if the record it describes points back at it
       // (lastAuditId) after the same batch, so entries can't be forged alone.
@@ -275,9 +468,9 @@ service cloud.firestore {
         allow read: if isMember(orgId);
         allow create: if hasRole(orgId, 'member')
           && request.resource.data.keys().hasOnly(['entity', 'entityId', 'action', 'actorUid', 'actorName', 'at', 'changes'])
-          && request.resource.data.entity in ['clients', 'vendors', 'projects']
+          && request.resource.data.entity in ['clients', 'vendors', 'projects', 'invoices', 'payments']
           && request.resource.data.entityId is string
-          && request.resource.data.action in ['create', 'update', 'archive', 'restore']
+          && request.resource.data.action in ['create', 'update', 'archive', 'restore', 'issue', 'void']
           && request.resource.data.actorUid == request.auth.uid
           && (request.resource.data.actorName == null || optText(request.resource.data.actorName, 120))
           && request.resource.data.at == request.time

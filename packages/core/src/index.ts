@@ -6,3 +6,4 @@ export * from './currencies.ts';
 export * from './audit.ts';
 export * from './dates.ts';
 export * from './finance.ts';
+export * from './invoice.ts';

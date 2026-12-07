@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { isIsoDate } from './dates.ts';
+import { addDays, computeInvoiceTotals, lineAmount } from './invoice.ts';
 import { isValidCurrency, minorToDecimalString, parseToMinor } from './money.ts';
-import { PROJECT_STATUSES, type ContactFields, type ProjectFields } from './types.ts';
+import { PAYMENT_METHODS, PROJECT_STATUSES, type ContactFields, type InvoiceContent, type ProjectFields } from './types.ts';
 
 export const currencySchema = z
   .string()
@@ -165,3 +166,181 @@ export const orgSettingsSchema = z.object({
 export type OrgSettingsInput = z.input<typeof orgSettingsSchema>;
 
 export const categoryNameSchema = z.string().trim().min(1, 'Enter a name').max(60, 'Keep it under 60 characters');
+
+// ---------------------------------------------------------------------------
+// Invoices & payments
+// ---------------------------------------------------------------------------
+
+/** Quantity with up to 3 decimals, > 0. */
+export function parseQuantity(input: string): number | null {
+  const s = input.trim().replace(/,/g, '');
+  if (!/^\d+(\.\d{1,3})?$/.test(s)) return null;
+  const n = Number(s);
+  return n > 0 && n <= 1_000_000 ? n : null;
+}
+
+/** Percentage 0–100 with up to 2 decimals; '' means 0. */
+export function parsePercent(input: string): number | null {
+  const s = input.trim();
+  if (s === '') return 0;
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  const n = Number(s);
+  return n <= 100 ? n : null;
+}
+
+const invoiceLineInput = z.object({
+  description: z.string().trim().min(1, 'Describe the item').max(500, 'Keep it under 500 characters'),
+  quantity: z.string(),
+  unitPrice: z.string(),
+});
+
+export function makeInvoiceFormSchema(baseCurrency: string) {
+  return z
+    .object({
+      clientId: z.string().min(1, 'Choose a client'),
+      projectId: z.string(),
+      currency: currencySchema,
+      fxRate: z.string().trim(),
+      issueDate: z.string(),
+      dueDate: z.string(),
+      lineItems: z.array(invoiceLineInput).min(1, 'Add at least one line').max(50, 'Up to 50 lines'),
+      discount: z.string().trim(),
+      taxRate: z.string().trim(),
+      notes: text(2000),
+    })
+    .superRefine((v, ctx) => {
+      if (v.currency !== baseCurrency && parseFxRate(v.fxRate) === null) {
+        ctx.addIssue({ code: 'custom', path: ['fxRate'], message: 'Enter the exchange rate' });
+      }
+      if (!isIsoDate(v.issueDate)) ctx.addIssue({ code: 'custom', path: ['issueDate'], message: 'Enter a valid date' });
+      if (!isIsoDate(v.dueDate)) ctx.addIssue({ code: 'custom', path: ['dueDate'], message: 'Enter a valid date' });
+      else if (isIsoDate(v.issueDate) && v.dueDate < v.issueDate) {
+        ctx.addIssue({ code: 'custom', path: ['dueDate'], message: "Due date can't be before the issue date" });
+      }
+      let subtotal = 0;
+      let linesValid = true;
+      v.lineItems.forEach((l, i) => {
+        const q = parseQuantity(l.quantity);
+        const p = parseToMinor(l.unitPrice, v.currency);
+        if (q === null) {
+          linesValid = false;
+          ctx.addIssue({ code: 'custom', path: ['lineItems', i, 'quantity'], message: 'Invalid quantity' });
+        }
+        if (p === null || p < 0) {
+          linesValid = false;
+          ctx.addIssue({ code: 'custom', path: ['lineItems', i, 'unitPrice'], message: 'Invalid price' });
+        }
+        if (q !== null && p !== null) subtotal += lineAmount(q, p);
+      });
+      const discount = v.discount === '' ? 0 : parseToMinor(v.discount, v.currency);
+      if (discount === null || discount < 0) {
+        ctx.addIssue({ code: 'custom', path: ['discount'], message: 'Invalid amount' });
+      } else if (linesValid && discount > subtotal) {
+        ctx.addIssue({ code: 'custom', path: ['discount'], message: "Discount can't exceed the subtotal" });
+      }
+      const taxRate = parsePercent(v.taxRate);
+      if (taxRate === null) ctx.addIssue({ code: 'custom', path: ['taxRate'], message: '0–100, up to 2 decimals' });
+      if (linesValid && discount !== null && taxRate !== null) {
+        const { total } = computeInvoiceTotals(
+          v.lineItems.map((l) => ({ description: l.description, quantity: parseQuantity(l.quantity)!, unitPrice: parseToMinor(l.unitPrice, v.currency)! })),
+          discount,
+          taxRate,
+        );
+        if (total <= 0) ctx.addIssue({ code: 'custom', path: ['lineItems'], message: 'The invoice total must be more than zero' });
+      }
+    })
+    .transform((v): InvoiceContent => {
+      const totals = computeInvoiceTotals(
+        v.lineItems.map((l) => ({
+          description: l.description,
+          quantity: parseQuantity(l.quantity)!,
+          unitPrice: parseToMinor(l.unitPrice, v.currency)!,
+        })),
+        v.discount === '' ? 0 : parseToMinor(v.discount, v.currency)!,
+        parsePercent(v.taxRate)!,
+      );
+      return {
+        clientId: v.clientId,
+        projectId: v.projectId || null,
+        currency: v.currency,
+        fxRateToBase: v.currency === baseCurrency ? 1 : parseFxRate(v.fxRate)!,
+        issueDate: v.issueDate,
+        dueDate: v.dueDate,
+        lineItems: totals.lineItems,
+        subtotal: totals.subtotal,
+        discount: totals.discount,
+        taxRate: parsePercent(v.taxRate)!,
+        taxAmount: totals.taxAmount,
+        total: totals.total,
+        notes: v.notes,
+      };
+    });
+}
+export type InvoiceFormInput = z.input<ReturnType<typeof makeInvoiceFormSchema>>;
+
+export function emptyInvoiceLine(): InvoiceFormInput['lineItems'][number] {
+  return { description: '', quantity: '1', unitPrice: '' };
+}
+
+export function emptyInvoiceForm(currency: string, today: string, dueInDays = 15): InvoiceFormInput {
+  return {
+    clientId: '',
+    projectId: '',
+    currency,
+    fxRate: '1',
+    issueDate: today,
+    dueDate: addDays(today, dueInDays),
+    lineItems: [emptyInvoiceLine()],
+    discount: '',
+    taxRate: '',
+    notes: '',
+  };
+}
+
+export function invoiceToFormValues(inv: InvoiceContent): InvoiceFormInput {
+  return {
+    clientId: inv.clientId,
+    projectId: inv.projectId ?? '',
+    currency: inv.currency,
+    fxRate: String(inv.fxRateToBase),
+    issueDate: inv.issueDate,
+    dueDate: inv.dueDate,
+    lineItems: inv.lineItems.map((l) => ({
+      description: l.description,
+      quantity: String(l.quantity),
+      unitPrice: minorToDecimalString(l.unitPrice, inv.currency),
+    })),
+    discount: inv.discount ? minorToDecimalString(inv.discount, inv.currency) : '',
+    taxRate: inv.taxRate ? String(inv.taxRate) : '',
+    notes: inv.notes,
+  };
+}
+
+export function makePaymentFormSchema(currency: string, balance: number) {
+  return z
+    .object({
+      amount: z.string().trim(),
+      date: z.string(),
+      method: z.enum(PAYMENT_METHODS),
+      reference: text(120),
+      notes: text(1000),
+    })
+    .superRefine((v, ctx) => {
+      const amount = parseToMinor(v.amount, currency);
+      if (amount === null || amount <= 0) ctx.addIssue({ code: 'custom', path: ['amount'], message: `Enter a ${currency} amount` });
+      else if (amount > balance) ctx.addIssue({ code: 'custom', path: ['amount'], message: "Can't exceed the balance due" });
+      if (!isIsoDate(v.date)) ctx.addIssue({ code: 'custom', path: ['date'], message: 'Enter a valid date' });
+    })
+    .transform((v) => ({ ...v, amount: parseToMinor(v.amount, currency)! }));
+}
+export type PaymentFormInput = z.input<ReturnType<typeof makePaymentFormSchema>>;
+export type PaymentFormOutput = z.output<ReturnType<typeof makePaymentFormSchema>>;
+
+export const billingSettingsSchema = z.object({
+  billingAddress: text(500),
+  billingEmail: text(200).refine((v) => v === '' || z.email().safeParse(v).success, 'Enter a valid email'),
+  billingPhone: text(40),
+  taxId: text(60),
+  paymentInstructions: text(1000),
+});
+export type BillingSettingsInput = z.input<typeof billingSettingsSchema>;

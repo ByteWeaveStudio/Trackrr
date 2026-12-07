@@ -1,4 +1,4 @@
-import type { Client, Project, Vendor, WithId } from '@trackrr/core'
+import type { Client, Invoice, Payment, Project, Vendor, WithId } from '@trackrr/core'
 import { collection, onSnapshot, type DocumentData } from 'firebase/firestore'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { db } from '@/lib/firebase'
@@ -7,19 +7,21 @@ interface OrgData {
   clients: WithId<Client>[]
   vendors: WithId<Vendor>[]
   projects: WithId<Project>[]
+  invoices: WithId<Invoice>[]
+  payments: WithId<Payment>[]
   loading: boolean
   error: string | null
 }
 
 const OrgDataContext = createContext<OrgData | null>(null)
 
-type Key = 'clients' | 'vendors' | 'projects'
-const KEYS: Key[] = ['clients', 'vendors', 'projects']
+type Key = 'clients' | 'vendors' | 'projects' | 'invoices' | 'payments'
+const KEYS: Key[] = ['clients', 'vendors', 'projects', 'invoices', 'payments']
 
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
 
 /**
- * Live listeners on the active org's master data. Volumes are small, so the
+ * Live listeners on the active org's records. Volumes are small, so the
  * whole set is kept in memory and every page derives what it needs from it.
  */
 export function OrgDataProvider({ orgId, children }: { orgId: string; children: ReactNode }) {
@@ -44,6 +46,11 @@ export function OrgDataProvider({ orgId, children }: { orgId: string; children: 
       clients: ((data.clients ?? []) as WithId<Client>[]).slice().sort(byName),
       vendors: ((data.vendors ?? []) as WithId<Vendor>[]).slice().sort(byName),
       projects: ((data.projects ?? []) as WithId<Project>[]).slice().sort(byName),
+      // newest first; drafts (no number) sort by issue date like the rest
+      invoices: ((data.invoices ?? []) as WithId<Invoice>[])
+        .slice()
+        .sort((a, b) => b.issueDate.localeCompare(a.issueDate) || (b.seq ?? Infinity) - (a.seq ?? Infinity)),
+      payments: ((data.payments ?? []) as WithId<Payment>[]).slice().sort((a, b) => b.date.localeCompare(a.date)),
       loading: KEYS.some((k) => !data[k]) && !error,
       error,
     }),

@@ -1,6 +1,6 @@
-import { can, formatMoney, toBase } from '@trackrr/core'
+import { can, formatMoney, summarizeReceivables, toBase } from '@trackrr/core'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
-import { Archive, ArchiveRestore, Pencil, SearchX } from 'lucide-react'
+import { Archive, ArchiveRestore, FileText, Pencil, Plus, SearchX } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -12,13 +12,14 @@ import { Money } from '@/components/Money'
 import { PageHeader } from '@/components/PageHeader'
 import { ArchivedBadge, ProjectStatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { dateRange } from '@/lib/format'
 import { setArchived } from '@/lib/mutations'
 import { friendlyError } from '@/lib/utils'
 import { useOrgData } from '@/org/OrgDataProvider'
 import { useOrg } from '@/org/OrgProvider'
+import { useToday } from '@/org/useToday'
+import { InvoicesTable } from '@/features/invoices/InvoicesTable'
 import { projectFieldLabels } from './fields'
 import { ProjectFormSheet } from './ProjectFormSheet'
 
@@ -26,12 +27,15 @@ export function ProjectDetailPage() {
   const { id = '' } = useParams()
   const org = useOrg()
   const user = useUser()
-  const { projects, clients, loading } = useOrgData()
+  const { projects, clients, invoices, loading } = useOrgData()
+  const today = useToday()
   const [editing, setEditing] = useState(false)
   const [confirmArchive, setConfirmArchive] = useState(false)
   const canEdit = can.editRecords(org.role)
 
   const project = projects.find((p) => p.id === id)
+  const projectInvoices = useMemo(() => invoices.filter((i) => i.projectId === id), [invoices, id])
+  const rec = useMemo(() => summarizeReceivables(projectInvoices, org.baseCurrency, today), [projectInvoices, org.baseCurrency, today])
   const client = project?.clientId ? clients.find((c) => c.id === project.clientId) : undefined
 
   const fieldLabels = useMemo(
@@ -55,6 +59,7 @@ export function ProjectDetailPage() {
   }
 
   const foreign = project.currency !== org.baseCurrency
+  const contractBase = toBase(project.contractValue, project.currency, org.baseCurrency, project.fxRateToBase)
   const plannedMargin = project.budget == null ? null : project.contractValue - project.budget
   const marginPct = plannedMargin != null && project.contractValue > 0 ? (plannedMargin / project.contractValue) * 100 : null
 
@@ -106,7 +111,7 @@ export function ProjectDetailPage() {
             <StatCard
               label="Contract value"
               value={<Money amount={project.contractValue} currency={project.currency} />}
-              hint={foreign ? `≈ ${formatMoney(toBase(project.contractValue, project.currency, org.baseCurrency, project.fxRateToBase), org.baseCurrency)}` : undefined}
+              hint={foreign ? `≈ ${formatMoney(contractBase, org.baseCurrency)}` : undefined}
             />
             <StatCard
               label="Budget"
@@ -127,12 +132,48 @@ export function ProjectDetailPage() {
             <StatCard label="Timeline" value={<span className="text-base">{dateRange(project.startDate, project.endDate)}</span>} hint={timelineHint} />
           </div>
 
-          <Card className="px-5 py-8 text-center">
-            <p className="text-sm font-medium">Financials</p>
-            <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-              Invoices, payments, expenses and actual profitability for this project will appear here as you record them.
-            </p>
-          </Card>
+          <section>
+            <h2 className="mb-3 text-sm font-semibold">Receivables <span className="font-normal text-muted-foreground">in {org.baseCurrency}</span></h2>
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <StatCard
+                label="Invoiced"
+                value={<Money amount={rec.invoiced} currency={org.baseCurrency} />}
+                hint={contractBase > 0 ? `${Math.round((rec.invoiced / contractBase) * 100)}% of contract` : undefined}
+              />
+              <StatCard label="Received" value={<Money amount={rec.received} currency={org.baseCurrency} />} />
+              <StatCard label="Outstanding" value={<Money amount={rec.outstanding} currency={org.baseCurrency} />} />
+              <StatCard
+                label="Overdue"
+                value={<Money amount={rec.overdue} currency={org.baseCurrency} className={rec.overdue ? 'text-negative' : ''} />}
+                hint={rec.overdueCount ? `${rec.overdueCount} invoice${rec.overdueCount === 1 ? '' : 's'}` : undefined}
+              />
+            </div>
+          </section>
+
+          <section>
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Invoices</h2>
+              {canEdit && project.clientId ? (
+                <Button variant="secondary" size="sm" asChild>
+                  <Link to={`/o/${org.id}/receivables/new?project=${project.id}`}>
+                    <Plus />
+                    New invoice
+                  </Link>
+                </Button>
+              ) : null}
+            </div>
+            <InvoicesTable
+              invoices={projectInvoices}
+              showClient={false}
+              empty={
+                <EmptyState
+                  icon={FileText}
+                  title="No invoices yet"
+                  description={project.clientId ? 'Invoices for this project will appear here.' : 'Link this project to a client to invoice it.'}
+                />
+              }
+            />
+          </section>
         </div>
 
         <div className="space-y-6">

@@ -64,7 +64,7 @@ export function minorToDecimalString(amount: number, currency: string): string {
 export function formatMoney(
   amount: number,
   currency: string,
-  opts: { locale?: string; compact?: boolean } = {},
+  opts: { locale?: string; compact?: boolean; display?: 'symbol' | 'code' } = {},
 ): string {
   assertInteger(amount);
   const decimals = currencyDecimals(currency);
@@ -72,6 +72,7 @@ export function formatMoney(
   return new Intl.NumberFormat(opts.locale, {
     style: 'currency',
     currency,
+    currencyDisplay: opts.display ?? 'symbol',
     notation: opts.compact ? 'compact' : 'standard',
     maximumFractionDigits: opts.compact ? 1 : decimals,
     minimumFractionDigits: opts.compact ? 0 : decimals,
