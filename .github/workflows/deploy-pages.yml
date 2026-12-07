@@ -1,0 +1,65 @@
+# Builds the web app and publishes it to https://byteweave.studio/Trackrr/
+# (the org's custom Pages domain + this repo's name).
+#
+# One-time setup:
+#   - Repo Settings → Pages → Source: GitHub Actions
+# The Firebase web config is built into apps/web/src/lib/firebase.ts, so no
+# secrets or variables are needed.
+#
+# Firestore rules/indexes are not deployed here: run `firebase deploy --only firestore`.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+        env:
+          PAGES_BASE: /Trackrr/
+          VITE_USE_EMULATORS: 'false'
+
+      # Pages has no rewrites: serve the app for every unknown path so deep
+      # links and refreshes (e.g. /Trackrr/o/abc/projects) still load.
+      - name: SPA fallback
+        run: cp apps/web/dist/index.html apps/web/dist/404.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

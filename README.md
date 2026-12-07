@@ -44,13 +44,26 @@ With `VITE_USE_EMULATORS=true` (default) the app talks only to the local emulato
 
 Done:
 - Firestore `(default)` database in **asia-south1**, rules and indexes deployed
-- Web app registered; config in `apps/web/.env.local`
+- Web app registered; its public config is built into `apps/web/src/lib/firebase.ts` (`VITE_FIREBASE_*` env vars override it)
 
 Still needed before using the real project:
 1. **Authentication → Sign-in method** (console): enable *Email/Password* and *Google*.
-2. `firebase deploy --only hosting` when you want it online.
+2. `firebase deploy --only firestore` whenever `firestore.rules` or `firestore.indexes.json` change.
 
 Spark limits to keep in mind: 50k reads / 20k writes per day across all users.
+
+## Deploying (GitHub Pages)
+
+Live at **https://byteweave.studio/Trackrr/**. Every push to `main` runs `.github/workflows/deploy-pages.yml`:
+tests → build with `PAGES_BASE=/Trackrr/` → copy `index.html` to `404.html` (SPA fallback) → publish.
+
+One-time setup:
+1. GitHub repo → **Settings → Pages → Source: GitHub Actions**. No secrets or variables are needed.
+2. Firebase console → **Authentication → Settings → Authorized domains**: add `byteweave.studio`.
+3. Google Cloud console → **APIs & Services → Credentials** → browser API key → restrict HTTP referrers to
+   `https://byteweave.studio/*` and `http://localhost:*/*`.
+
+The workflow only publishes the static site; Firestore rules are deployed separately (see above).
 
 ## Conventions
 
