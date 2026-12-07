@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
+import { MAX_ORGS_PER_USER } from '@trackrr/core'
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -19,6 +20,7 @@ export function friendlyError(err: unknown): string {
     'permission-denied': "You don't have access to this.",
     'resource-exhausted': 'Daily usage limit reached. Please try again later.',
     unavailable: "Can't reach the server. Check your connection.",
+    'trackrr/org-limit': `You've reached the limit of ${MAX_ORGS_PER_USER} organizations per account.`,
   }
   return map[code] ?? 'Something went wrong. Please try again.'
 }

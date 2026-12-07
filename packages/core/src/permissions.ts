@@ -17,3 +17,6 @@ export const can = {
   manageMembers: (role: Role | null | undefined) => hasRole(role, 'admin'),
   deleteOrg: (role: Role | null | undefined) => hasRole(role, 'owner'),
 };
+
+/** Orgs one user may create. Mirrors maxOrgsPerUser() in firestore.rules. */
+export const MAX_ORGS_PER_USER = 5;

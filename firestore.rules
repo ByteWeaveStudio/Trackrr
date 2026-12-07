@@ -12,8 +12,26 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ---------- helpers ----------
+    // Anonymous sessions are never enough, even if that provider gets enabled.
     function signedIn() {
-      return request.auth != null;
+      return request.auth != null
+        && request.auth.token.get('firebase', {}).get('sign_in_provider', '') != 'anonymous';
+    }
+
+    // Each user may create at most this many orgs (keeps Spark quota abuse in
+    // check). Mirrors MAX_ORGS_PER_USER in packages/core.
+    function maxOrgsPerUser() {
+      return 5;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function orgsCreatedBefore() {
+      return exists(userPath(request.auth.uid))
+        ? get(userPath(request.auth.uid)).data.get('orgsCreated', 0)
+        : 0;
     }
 
     function memberPath(orgId) {
@@ -53,9 +71,10 @@ service cloud.firestore {
     function validOrgFields() {
       let d = request.resource.data;
       return d.name is string && d.name.size() >= 2 && d.name.size() <= 80
-        && d.timezone is string && d.timezone.size() > 0 && d.timezone.size() <= 64
+        && d.timezone is string && d.timezone.size() <= 64 && d.timezone.matches('^[A-Za-z0-9/_+-]+$')
         && d.fiscalYearStart is int && d.fiscalYearStart >= 1 && d.fiscalYearStart <= 12
         && d.invoicePrefix is string && d.invoicePrefix.size() <= 12
+        && d.invoicePrefix.matches('^[A-Za-z0-9/_.#-]*$')
         && d.get('logoPath', null) == null
         && optText(d.get('billingAddress', ''), 500)
         && optText(d.get('billingEmail', ''), 200)
@@ -102,13 +121,14 @@ service cloud.firestore {
       return v is int && v >= 0 && v <= 9007199254740991;
     }
 
+    // YYYY-MM-DD with a plausible month and day (Feb 30 still slips through).
     function isIsoDate(v) {
-      return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+      return v is string && v.matches('^(19|20)[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
     }
 
     // Same currency as the org base must use rate 1; otherwise any positive rate.
     function validFx(orgId, currency, rate) {
-      return isCurrency(currency) && rate is number && rate > 0
+      return isCurrency(currency) && rate is number && rate > 0 && rate < 1000000000
         && (currency != get(orgPath(orgId)).data.baseCurrency || rate == 1);
     }
 
@@ -301,12 +321,26 @@ service cloud.firestore {
     }
 
     // ---------- users ----------
+    // orgsCreated only ever goes up, by one, in the batch that creates an org.
+    function validOrgsCreated() {
+      let before = resource == null ? 0 : resource.data.get('orgsCreated', 0);
+      let after = request.resource.data.get('orgsCreated', 0);
+      return after == before
+        || (after == before + 1 && after <= maxOrgsPerUser()
+            && isCreatingOrg(request.resource.data.defaultOrgId));
+    }
+
     match /users/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['displayName', 'email', 'defaultOrgId', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['displayName', 'email', 'defaultOrgId', 'orgsCreated', 'updatedAt'])
+        && (request.resource.data.get('displayName', null) == null || optText(request.resource.data.displayName, 100))
+        && (request.resource.data.get('email', null) == null
+            || request.resource.data.email == request.auth.token.get('email', null))
+        && request.resource.data.get('updatedAt', request.time) == request.time
         && (request.resource.data.get('defaultOrgId', null) == null
-            || existsAfter(/databases/$(database)/documents/orgs/$(request.resource.data.defaultOrgId)/members/$(request.auth.uid)));
+            || existsAfter(/databases/$(database)/documents/orgs/$(request.resource.data.defaultOrgId)/members/$(request.auth.uid)))
+        && validOrgsCreated();
       allow delete: if false;
     }
 
@@ -335,7 +369,10 @@ service cloud.firestore {
         && request.resource.data.baseCurrency.matches('^[A-Z]{3}$')
         && validOrgFields()
         // the owner membership must be written in the same batch
-        && getAfter(memberPath(orgId)).data.role == 'owner';
+        && getAfter(memberPath(orgId)).data.role == 'owner'
+        // and the creator's org count goes up by one, within the cap
+        && getAfter(userPath(request.auth.uid)).data.get('orgsCreated', 0) == orgsCreatedBefore() + 1
+        && orgsCreatedBefore() < maxOrgsPerUser();
       allow delete: if false;
       allow update: if hasRole(orgId, 'admin')
         && changedOnly(['name', 'timezone', 'fiscalYearStart', 'invoicePrefix', 'logoPath', 'updatedAt', 'updatedBy',
@@ -380,7 +417,10 @@ service cloud.firestore {
           && settingId == 'categories'
           && request.resource.data.keys().hasOnly(['expense'])
           && request.resource.data.expense is list
-          && request.resource.data.expense.size() <= 100;
+          && request.resource.data.expense.size() <= 100
+          && request.resource.data.expense.join('\n').size() <= 100 * 61
+          // no loops in rules: each element surviving join → split proves it's a string
+          && request.resource.data.expense.hasOnly(request.resource.data.expense.join('\n').split('\n'));
         allow delete: if false;
       }
 
@@ -469,12 +509,13 @@ service cloud.firestore {
         allow create: if hasRole(orgId, 'member')
           && request.resource.data.keys().hasOnly(['entity', 'entityId', 'action', 'actorUid', 'actorName', 'at', 'changes'])
           && request.resource.data.entity in ['clients', 'vendors', 'projects', 'invoices', 'payments']
-          && request.resource.data.entityId is string
+          && reqText(request.resource.data.entityId, 128)
           && request.resource.data.action in ['create', 'update', 'archive', 'restore', 'issue', 'void']
           && request.resource.data.actorUid == request.auth.uid
           && (request.resource.data.actorName == null || optText(request.resource.data.actorName, 120))
           && request.resource.data.at == request.time
           && request.resource.data.changes is map
+          && request.resource.data.changes.size() <= 40
           && getAfter(/databases/$(database)/documents/orgs/$(orgId)/$(request.resource.data.entity)/$(request.resource.data.entityId)).data.lastAuditId == auditId;
         allow update, delete: if false;
       }

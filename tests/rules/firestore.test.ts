@@ -9,6 +9,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   query,
   serverTimestamp,
   setDoc,
@@ -185,6 +186,12 @@ describe('user profiles', () => {
     await assertSucceeds(setDoc(doc(as('outsider'), 'users', 'outsider'), { defaultOrgId: ORG_B }))
   })
 
+  it('profile email must match the signed-in account', async () => {
+    const db = env.authenticatedContext('owner', { email: 'owner@example.com' }).firestore()
+    await assertFails(setDoc(doc(db, 'users', 'owner'), { email: 'ceo@bigcorp.com' }))
+    await assertSucceeds(setDoc(doc(db, 'users', 'owner'), { email: 'owner@example.com' }))
+  })
+
   it('profiles cannot carry unexpected fields', async () => {
     await assertFails(setDoc(doc(as('owner'), 'users', 'owner'), { isAdmin: true }))
   })
@@ -228,7 +235,11 @@ describe('org creation batch', () => {
     if (o.settings !== null)
       batch.set(doc(db, 'orgs', orgId, 'settings', 'categories'), o.settings ?? { expense: ['Travel'] })
     if (o.user !== null)
-      batch.set(doc(db, 'users', uid), { defaultOrgId: orgId, updatedAt: serverTimestamp(), ...o.user }, { merge: true })
+      batch.set(
+        doc(db, 'users', uid),
+        { defaultOrgId: orgId, orgsCreated: increment(1), updatedAt: serverTimestamp(), ...o.user },
+        { merge: true },
+      )
     return batch.commit()
   }
 
@@ -240,7 +251,35 @@ describe('org creation batch', () => {
   })
 
   it('works without the optional docs too', async () => {
-    await assertSucceeds(createOrgBatch(newcomer(), 'newbie', 'orgMin', { counter: null, settings: null, user: null }))
+    await assertSucceeds(createOrgBatch(newcomer(), 'newbie', 'orgMin', { counter: null, settings: null }))
+  })
+
+  it('must bump the creator org count in the same batch', async () => {
+    await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgNew', { user: null }))
+    await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgNew', { user: { orgsCreated: 0 } }))
+    await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgNew', { user: { orgsCreated: 3 } }))
+  })
+
+  it('caps orgs per user', async () => {
+    const seed = (n: number) =>
+      env2().withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'users', 'newbie'), { orgsCreated: n }))
+    await seed(4)
+    await assertSucceeds(createOrgBatch(newcomer(), 'newbie', 'orgFifth'))
+    await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgSixth'))
+  })
+
+  it('the org count cannot be reset or bumped by hand', async () => {
+    await env2().withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'users', 'newbie'), { orgsCreated: 3 }))
+    const ref = doc(newcomer(), 'users', 'newbie')
+    await assertFails(setDoc(ref, { orgsCreated: 0 }, { merge: true }))
+    await assertFails(setDoc(ref, { displayName: 'Fresh start' }))
+    await assertFails(setDoc(ref, { orgsCreated: 4 }, { merge: true }))
+    await assertSucceeds(setDoc(ref, { displayName: 'Renamed' }, { merge: true }))
+  })
+
+  it('anonymous sessions cannot create orgs', async () => {
+    const anon = env2().authenticatedContext('anon', { firebase: { sign_in_provider: 'anonymous' } } as never).firestore()
+    await assertFails(createOrgBatch(anon, 'anon', 'orgAnon'))
   })
 
   it('requires the owner membership in the same batch', async () => {
@@ -267,6 +306,8 @@ describe('org creation batch', () => {
     await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgNew', { org: { name: 'X' } }))
     await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgNew', { org: { isPremium: true } }))
     await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgNew', { org: { logoPath: 'http://evil' } }))
+    await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgNew', { org: { invoicePrefix: '<script>' } }))
+    await assertFails(createOrgBatch(newcomer(), 'newbie', 'orgNew', { org: { timezone: 'Asia Kolkata' } }))
   })
 
   it('the invoice counter must start at 1', async () => {

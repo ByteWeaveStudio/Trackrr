@@ -202,6 +202,12 @@ describe('projects', () => {
       audited(as('member'), 'member', 'projects', 'p1', project({ startDate: '2026-05-01', endDate: '2026-04-01' })),
     )
     await assertFails(audited(as('member'), 'member', 'projects', 'p1', project({ status: 'done' })))
+    await assertFails(audited(as('member'), 'member', 'projects', 'p1', project({ startDate: '2026-13-01' })))
+    await assertFails(audited(as('member'), 'member', 'projects', 'p1', project({ startDate: '2026-02-32' })))
+  })
+
+  it('rejects absurd exchange rates', async () => {
+    await assertFails(audited(as('member'), 'member', 'projects', 'p1', project({ currency: 'USD', fxRateToBase: 1e12 })))
   })
 })
 
@@ -222,6 +228,11 @@ describe('audit log', () => {
     await assertFails(updateDoc(doc(as('admin'), 'orgs', ORG, 'auditLog', 'fixed'), { changes: {} }))
     await assertFails(deleteDoc(doc(as('admin'), 'orgs', ORG, 'auditLog', 'fixed')))
   })
+
+  it('entries have bounded size', async () => {
+    const changes = Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`f${i}`, { from: null, to: i }]))
+    await assertFails(audited(as('member'), 'member', 'clients', 'c1', contact(), { audit: { changes } as never }))
+  })
 })
 
 describe('categories settings', () => {
@@ -230,5 +241,15 @@ describe('categories settings', () => {
     await assertFails(setDoc(doc(as('admin'), 'orgs', ORG, 'settings', 'categories'), { expense: 'Travel' }))
     await assertFails(setDoc(doc(as('admin'), 'orgs', ORG, 'settings', 'other'), { expense: [] }))
     await assertFails(setDoc(doc(as('member'), 'orgs', ORG, 'settings', 'categories'), { expense: [] }))
+  })
+
+  it('categories must be strings of sane size', async () => {
+    const ref = doc(as('admin'), 'orgs', ORG, 'settings', 'categories')
+    await assertFails(setDoc(ref, { expense: ['Travel', 42] }))
+    await assertFails(setDoc(ref, { expense: ['Travel', true] }))
+    await assertFails(setDoc(ref, { expense: ['Travel', { x: 1 }] }))
+    await assertFails(setDoc(ref, { expense: ['x'.repeat(7000)] }))
+    await assertSucceeds(setDoc(ref, { expense: ['Travel', 'Software & tools', 'Food / drinks'] }))
+    await assertSucceeds(setDoc(ref, { expense: [] }))
   })
 })
