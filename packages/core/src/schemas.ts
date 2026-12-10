@@ -2,7 +2,15 @@ import { z } from 'zod';
 import { isIsoDate } from './dates.ts';
 import { addDays, computeInvoiceTotals, lineAmount } from './invoice.ts';
 import { isValidCurrency, minorToDecimalString, parseToMinor } from './money.ts';
-import { PAYMENT_METHODS, PROJECT_STATUSES, type ContactFields, type InvoiceContent, type ProjectFields } from './types.ts';
+import {
+  PAYMENT_METHODS,
+  PROJECT_STATUSES,
+  type BillContent,
+  type ContactFields,
+  type ExpenseFields,
+  type InvoiceContent,
+  type ProjectFields,
+} from './types.ts';
 
 export const currencySchema = z
   .string()
@@ -344,3 +352,173 @@ export const billingSettingsSchema = z.object({
   paymentInstructions: text(1000),
 });
 export type BillingSettingsInput = z.input<typeof billingSettingsSchema>;
+
+// ---------------------------------------------------------------------------
+// Expenses & bills
+// ---------------------------------------------------------------------------
+
+/** '' or an https:// link (receipts and bills live in the user's own storage). */
+export const linkSchema = z
+  .string()
+  .trim()
+  .max(1000, 'Link is too long')
+  .refine((v) => v === '' || /^https:\/\/[^\s/?#]+\.[^\s/?#]+(?:[/?#]\S*)?$/.test(v), 'Use a full https:// link');
+
+const moneyFields = (
+  v: { currency: string; fxRate: string },
+  baseCurrency: string,
+  ctx: z.RefinementCtx,
+  field: string,
+  value: string,
+  min = 1,
+) => {
+  const minor = parseToMinor(value, v.currency);
+  if (minor === null || minor <= 0) ctx.addIssue({ code: 'custom', path: [field], message: `Enter a ${v.currency} amount` });
+  else if (minor < min) ctx.addIssue({ code: 'custom', path: [field], message: "Can't be less than what's already been paid" });
+  if (v.currency !== baseCurrency && parseFxRate(v.fxRate) === null) {
+    ctx.addIssue({ code: 'custom', path: ['fxRate'], message: 'Enter the exchange rate' });
+  }
+};
+
+export function makeExpenseFormSchema(baseCurrency: string) {
+  return z
+    .object({
+      description: z.string().trim().min(1, 'What was it for?').max(200, 'Keep it under 200 characters'),
+      amount: z.string().trim(),
+      currency: currencySchema,
+      fxRate: z.string().trim(),
+      date: z.string(),
+      category: z.string().trim().min(1, 'Choose a category').max(60),
+      projectId: z.string(),
+      vendorId: z.string(),
+      receiptUrl: linkSchema,
+      notes: text(1000),
+    })
+    .superRefine((v, ctx) => {
+      moneyFields(v, baseCurrency, ctx, 'amount', v.amount);
+      if (!isIsoDate(v.date)) ctx.addIssue({ code: 'custom', path: ['date'], message: 'Enter a valid date' });
+    })
+    .transform(
+      (v): ExpenseFields => ({
+        description: v.description,
+        amount: parseToMinor(v.amount, v.currency)!,
+        currency: v.currency,
+        fxRateToBase: v.currency === baseCurrency ? 1 : parseFxRate(v.fxRate)!,
+        date: v.date,
+        category: v.category,
+        projectId: v.projectId || null,
+        vendorId: v.vendorId || null,
+        receiptUrl: v.receiptUrl,
+        notes: v.notes,
+      }),
+    );
+}
+export type ExpenseFormInput = z.input<ReturnType<typeof makeExpenseFormSchema>>;
+
+export function emptyExpenseForm(currency: string, today: string): ExpenseFormInput {
+  return {
+    description: '',
+    amount: '',
+    currency,
+    fxRate: '1',
+    date: today,
+    category: '',
+    projectId: '',
+    vendorId: '',
+    receiptUrl: '',
+    notes: '',
+  };
+}
+
+export function expenseToFormValues(e: ExpenseFields): ExpenseFormInput {
+  return {
+    description: e.description,
+    amount: minorToDecimalString(e.amount, e.currency),
+    currency: e.currency,
+    fxRate: String(e.fxRateToBase),
+    date: e.date,
+    category: e.category,
+    projectId: e.projectId ?? '',
+    vendorId: e.vendorId ?? '',
+    receiptUrl: e.receiptUrl,
+    notes: e.notes,
+  };
+}
+
+/** `minTotal`: amount already paid on the bill; the total can't go below it. */
+export function makeBillFormSchema(baseCurrency: string, minTotal = 0) {
+  return z
+    .object({
+      vendorId: z.string().min(1, 'Choose a vendor'),
+      projectId: z.string(),
+      reference: text(60),
+      description: z.string().trim().min(1, 'What is this bill for?').max(200, 'Keep it under 200 characters'),
+      category: z.string().trim().min(1, 'Choose a category').max(60),
+      currency: currencySchema,
+      fxRate: z.string().trim(),
+      total: z.string().trim(),
+      issueDate: z.string(),
+      dueDate: z.string(),
+      attachmentUrl: linkSchema,
+      notes: text(1000),
+    })
+    .superRefine((v, ctx) => {
+      moneyFields(v, baseCurrency, ctx, 'total', v.total, Math.max(1, minTotal));
+      if (!isIsoDate(v.issueDate)) ctx.addIssue({ code: 'custom', path: ['issueDate'], message: 'Enter a valid date' });
+      if (!isIsoDate(v.dueDate)) ctx.addIssue({ code: 'custom', path: ['dueDate'], message: 'Enter a valid date' });
+      else if (isIsoDate(v.issueDate) && v.dueDate < v.issueDate) {
+        ctx.addIssue({ code: 'custom', path: ['dueDate'], message: "Due date can't be before the bill date" });
+      }
+    })
+    .transform(
+      (v): BillContent => ({
+        vendorId: v.vendorId,
+        projectId: v.projectId || null,
+        reference: v.reference,
+        description: v.description,
+        category: v.category,
+        currency: v.currency,
+        fxRateToBase: v.currency === baseCurrency ? 1 : parseFxRate(v.fxRate)!,
+        total: parseToMinor(v.total, v.currency)!,
+        issueDate: v.issueDate,
+        dueDate: v.dueDate,
+        attachmentUrl: v.attachmentUrl,
+        notes: v.notes,
+      }),
+    );
+}
+export type BillFormInput = z.input<ReturnType<typeof makeBillFormSchema>>;
+
+export function emptyBillForm(currency: string, today: string, dueInDays = 15): BillFormInput {
+  return {
+    vendorId: '',
+    projectId: '',
+    reference: '',
+    description: '',
+    category: '',
+    currency,
+    fxRate: '1',
+    total: '',
+    issueDate: today,
+    dueDate: addDays(today, dueInDays),
+    attachmentUrl: '',
+    notes: '',
+  };
+}
+
+export function billToFormValues(b: BillContent): BillFormInput {
+  return {
+    vendorId: b.vendorId,
+    projectId: b.projectId ?? '',
+    reference: b.reference,
+    description: b.description,
+    category: b.category,
+    currency: b.currency,
+    fxRate: String(b.fxRateToBase),
+    total: minorToDecimalString(b.total, b.currency),
+    issueDate: b.issueDate,
+    dueDate: b.dueDate,
+    attachmentUrl: b.attachmentUrl,
+    notes: b.notes,
+  };
+}

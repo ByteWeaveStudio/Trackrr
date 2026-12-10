@@ -1,5 +1,16 @@
-import { can, formatIsoDate, summarizeReceivables, sumInBase } from '@trackrr/core'
-import { Archive, ArchiveRestore, FileText, FolderKanban, Pencil, Plus, SearchX } from 'lucide-react'
+import {
+  can,
+  formatIsoDate,
+  formatMoney,
+  summarizeExpenses,
+  summarizePayables,
+  summarizeReceivables,
+  sumInBase,
+  toBase,
+  type Expense,
+  type WithId,
+} from '@trackrr/core'
+import { Archive, ArchiveRestore, FileText, FolderKanban, Pencil, Plus, Receipt, SearchX } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -12,14 +23,16 @@ import { Money } from '@/components/Money'
 import { PageHeader } from '@/components/PageHeader'
 import { ArchivedBadge, ProjectStatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { setArchived } from '@/lib/mutations'
 import { friendlyError } from '@/lib/utils'
 import { useOrgData } from '@/org/OrgDataProvider'
 import { useOrg } from '@/org/OrgProvider'
 import { useToday } from '@/org/useToday'
+import { ExpenseFormSheet } from '@/features/expenses/ExpenseFormSheet'
+import { ExpensesTable } from '@/features/expenses/ExpensesTable'
 import { InvoicesTable } from '@/features/invoices/InvoicesTable'
+import { BillsTable } from '@/features/payables/BillsTable'
 import { ContactFormSheet } from './ContactFormSheet'
 import { CONTACT_FIELD_LABELS, CONTACT_KINDS, type ContactKind } from './kinds'
 
@@ -33,6 +46,7 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
   const meta = CONTACT_KINDS[kind]
   const [editing, setEditing] = useState(false)
   const [confirmArchive, setConfirmArchive] = useState(false)
+  const [expenseSheet, setExpenseSheet] = useState<{ existing: WithId<Expense> | null } | null>(null)
   const canEdit = can.editRecords(org.role)
 
   const contact = (kind === 'clients' ? data.clients : data.vendors).find((c) => c.id === id)
@@ -52,6 +66,10 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
   const liveProjects = projects.filter((p) => !p.archived)
   const clientInvoices = kind === 'clients' ? data.invoices.filter((i) => i.clientId === contact.id) : []
   const rec = summarizeReceivables(clientInvoices, org.baseCurrency, today)
+  const vendorBills = kind === 'vendors' ? data.bills.filter((b) => b.vendorId === contact.id) : []
+  const vendorExpenses = kind === 'vendors' ? data.expenses.filter((e) => e.vendorId === contact.id && !e.voided) : []
+  const pay = summarizePayables(vendorBills, org.baseCurrency, today)
+  const spent = summarizeExpenses(vendorExpenses, org.baseCurrency)
 
   return (
     <div>
@@ -133,7 +151,7 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
                       id: 'value',
                       header: 'Contract value',
                       align: 'right',
-                      sortValue: (p) => p.contractValue * p.fxRateToBase,
+                      sortValue: (p) => toBase(p.contractValue, p.currency, org.baseCurrency, p.fxRateToBase),
                       cell: (p) => <Money amount={p.contractValue} currency={p.currency} />,
                     },
                   ]}
@@ -159,9 +177,53 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
               </section>
             </>
           ) : (
-            <Card className="px-5 py-8 text-center text-sm text-muted-foreground">
-              Bills, expenses and payments for this vendor will appear here once payables tracking is added.
-            </Card>
+            <>
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <StatCard label="Total spent" value={<Money amount={spent.total} currency={org.baseCurrency} />} hint="Bills and direct expenses" />
+                <StatCard label="Paid" value={<Money amount={pay.paid + spent.direct} currency={org.baseCurrency} />} />
+                <StatCard label="To pay" value={<Money amount={pay.outstanding} currency={org.baseCurrency} />} hint={`${vendorBills.filter((b) => b.status === 'open' && b.amountPaid < b.total).length} open bill(s)`} />
+                <StatCard
+                  label="Overdue"
+                  value={<Money amount={pay.overdue} currency={org.baseCurrency} className={pay.overdue ? 'text-negative' : ''} />}
+                  hint={pay.dueSoon ? `${formatMoney(pay.dueSoon, org.baseCurrency)} due within 7 days` : undefined}
+                />
+              </div>
+              <section>
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold">Bills</h2>
+                  {canEdit && !contact.archived ? (
+                    <Button variant="secondary" size="sm" asChild>
+                      <Link to={`/o/${org.id}/payables?new=1&vendor=${contact.id}`}>
+                        <Plus />
+                        Add bill
+                      </Link>
+                    </Button>
+                  ) : null}
+                </div>
+                <BillsTable
+                  bills={vendorBills}
+                  showVendor={false}
+                  empty={<EmptyState icon={FileText} title="No bills yet" description={`Bills from ${contact.name} will appear here.`} />}
+                />
+              </section>
+              <section>
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold">Expenses</h2>
+                  {canEdit && !contact.archived ? (
+                    <Button variant="secondary" size="sm" onClick={() => setExpenseSheet({ existing: null })}>
+                      <Plus />
+                      Record expense
+                    </Button>
+                  ) : null}
+                </div>
+                <ExpensesTable
+                  expenses={vendorExpenses}
+                  showVendor={false}
+                  onEdit={canEdit ? (e) => setExpenseSheet({ existing: e }) : undefined}
+                  empty={<EmptyState icon={Receipt} title="No expenses yet" description={`Costs paid to ${contact.name} will appear here.`} />}
+                />
+              </section>
+            </>
           )}
         </div>
 
@@ -182,6 +244,14 @@ export function ContactDetailPage({ kind }: { kind: ContactKind }) {
       </div>
 
       <ContactFormSheet kind={kind} open={editing} onOpenChange={setEditing} existing={contact} />
+      {kind === 'vendors' ? (
+        <ExpenseFormSheet
+          open={!!expenseSheet}
+          onOpenChange={(o) => !o && setExpenseSheet(null)}
+          existing={expenseSheet?.existing ?? null}
+          defaults={{ vendorId: contact.id }}
+        />
+      ) : null}
       <ConfirmDialog
         open={confirmArchive}
         onOpenChange={setConfirmArchive}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { diffFields } from './audit.ts';
-import { formatIsoDate, isIsoDate, todayInTimezone } from './dates.ts';
+import { formatIsoDate, inRange, isIsoDate, periodRange, todayInTimezone } from './dates.ts';
 import { sumInBase } from './finance.ts';
 import {
   contactFormSchema,
@@ -136,5 +136,30 @@ describe('sumInBase', () => {
       { currency: 'USD', fxRateToBase: 83, amount: null },
     ];
     expect(sumInBase(items, (i) => i.amount, 'INR')).toBe(100000 + 83000);
+  });
+});
+
+describe('periodRange', () => {
+  it('handles months, including year boundaries', () => {
+    expect(periodRange('this_month', '2026-02-14')).toEqual({ from: '2026-02-01', to: '2026-02-28' });
+    expect(periodRange('this_month', '2028-02-14')).toEqual({ from: '2028-02-01', to: '2028-02-29' });
+    expect(periodRange('last_month', '2026-01-10')).toEqual({ from: '2025-12-01', to: '2025-12-31' });
+  });
+
+  it('handles calendar quarters', () => {
+    expect(periodRange('this_quarter', '2026-05-20')).toEqual({ from: '2026-04-01', to: '2026-06-30' });
+    expect(periodRange('this_quarter', '2026-12-31')).toEqual({ from: '2026-10-01', to: '2026-12-31' });
+  });
+
+  it('handles fiscal years starting in any month', () => {
+    // Indian FY (April)
+    expect(periodRange('this_fy', '2026-03-31', 4)).toEqual({ from: '2025-04-01', to: '2026-03-31' });
+    expect(periodRange('this_fy', '2026-04-01', 4)).toEqual({ from: '2026-04-01', to: '2027-03-31' });
+    expect(periodRange('last_fy', '2026-06-01', 4)).toEqual({ from: '2025-04-01', to: '2026-03-31' });
+    // calendar FY
+    expect(periodRange('this_fy', '2026-06-01', 1)).toEqual({ from: '2026-01-01', to: '2026-12-31' });
+    expect(periodRange('all', '2026-06-01')).toBeNull();
+    expect(inRange('2026-06-01', null)).toBe(true);
+    expect(inRange('2026-06-01', { from: '2026-06-02', to: '2026-06-30' })).toBe(false);
   });
 });

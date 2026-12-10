@@ -18,8 +18,11 @@ import { SettingsPage } from '@/features/settings/SettingsPage'
 import { InvoiceDetailPage } from '@/features/invoices/InvoiceDetailPage'
 import { InvoiceEditorPage } from '@/features/invoices/InvoiceEditorPage'
 import { InvoicesPage } from '@/features/invoices/InvoicesPage'
+import { ExpensesPage } from '@/features/expenses/ExpensesPage'
+import { BillDetailPage } from '@/features/payables/BillDetailPage'
+import { BillsPage } from '@/features/payables/BillsPage'
 
-const BUILT = new Set(['projects', 'clients', 'vendors', 'settings', 'receivables'])
+const BUILT = new Set(['projects', 'clients', 'vendors', 'settings', 'receivables', 'payables', 'expenses'])
 
 export const router = createBrowserRouter([
   {
@@ -51,6 +54,9 @@ export const router = createBrowserRouter([
           { path: 'receivables/new', element: <InvoiceEditorPage key="new" /> },
           { path: 'receivables/:id', element: <InvoiceDetailPage /> },
           { path: 'receivables/:id/edit', element: <InvoiceEditorPage /> },
+          { path: 'payables', element: <BillsPage /> },
+          { path: 'payables/:id', element: <BillDetailPage /> },
+          { path: 'expenses', element: <ExpensesPage /> },
           ...ALL_NAV_ITEMS.filter((item) => !BUILT.has(item.path)).map((item) => ({
             path: item.path,
             element: <SectionPage item={item} />,

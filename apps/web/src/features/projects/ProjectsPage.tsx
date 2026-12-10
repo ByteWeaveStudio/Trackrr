@@ -1,4 +1,4 @@
-import { can, PROJECT_STATUS_LABELS, PROJECT_STATUSES, sumInBase, type ProjectStatus } from '@trackrr/core'
+import { can, PROJECT_STATUS_LABELS, PROJECT_STATUSES, sumInBase, toBase, type ProjectStatus } from '@trackrr/core'
 import { FolderKanban, Plus } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -153,7 +153,7 @@ export function ProjectsPage() {
                   id: 'value',
                   header: 'Contract value',
                   align: 'right',
-                  sortValue: (p) => p.contractValue * p.fxRateToBase,
+                  sortValue: (p) => toBase(p.contractValue, p.currency, org.baseCurrency, p.fxRateToBase),
                   cell: (p) => <Money amount={p.contractValue} currency={p.currency} className="font-medium" />,
                 },
               ]}

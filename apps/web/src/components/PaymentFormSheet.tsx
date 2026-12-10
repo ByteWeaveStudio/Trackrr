@@ -5,40 +5,43 @@ import {
   formatMoney,
   makePaymentFormSchema,
   minorToDecimalString,
-  type Invoice,
   type PaymentFormInput,
   type PaymentFormOutput,
-  type WithId,
 } from '@trackrr/core'
 import { useEffect, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
-import { useUser } from '@/auth/AuthProvider'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
 import { AffixInput, Input, NativeSelect, Textarea } from '@/components/ui/input'
 import { Sheet } from '@/components/ui/sheet'
-import { recordInvoicePayment } from '@/lib/invoices'
 import { friendlyError } from '@/lib/utils'
-import { useOrg } from '@/org/OrgProvider'
 import { useToday } from '@/org/useToday'
 
+/** Records a payment against an invoice (money in) or a bill (money out). */
 export function PaymentFormSheet({
-  invoice,
   open,
   onOpenChange,
+  currency,
+  balance,
+  documentLabel,
+  direction,
+  onRecord,
 }: {
-  invoice: WithId<Invoice>
   open: boolean
   onOpenChange: (open: boolean) => void
+  currency: string
+  /** What is still due, in minor units of `currency`. */
+  balance: number
+  /** e.g. the invoice number or vendor + reference, shown under the title. */
+  documentLabel: string
+  direction: 'in' | 'out'
+  onRecord: (values: PaymentFormOutput) => Promise<void>
 }) {
-  const org = useOrg()
-  const user = useUser()
   const today = useToday()
-  const balance = invoice.total - invoice.amountPaid
-  const schema = useMemo(() => makePaymentFormSchema(invoice.currency, balance), [invoice.currency, balance])
+  const schema = useMemo(() => makePaymentFormSchema(currency, balance), [currency, balance])
   const defaults = (): PaymentFormInput => ({
-    amount: minorToDecimalString(balance, invoice.currency),
+    amount: minorToDecimalString(balance, currency),
     date: today,
     method: 'bank_transfer',
     reference: '',
@@ -60,7 +63,7 @@ export function PaymentFormSheet({
       open={open}
       onOpenChange={onOpenChange}
       title="Record payment"
-      description={`${invoice.number} · ${formatMoney(balance, invoice.currency)} due`}
+      description={`${documentLabel} · ${formatMoney(balance, currency)} due`}
       footer={
         <>
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
@@ -78,32 +81,32 @@ export function PaymentFormSheet({
         className="space-y-4"
         onSubmit={handleSubmit(async (values) => {
           try {
-            await recordInvoicePayment(org.id, invoice.id, values, user)
-            toast.success(`${formatMoney(values.amount, invoice.currency)} recorded`)
+            await onRecord(values)
+            toast.success(`${formatMoney(values.amount, currency)} recorded`)
             onOpenChange(false)
           } catch (err) {
             toast.error(err instanceof Error && !('code' in err) ? err.message : friendlyError(err))
           }
         })}
       >
-        <Field id="amount" label="Amount received" error={errors.amount?.message}>
-          <AffixInput id="amount" prefix={invoice.currency} inputMode="decimal" aria-invalid={!!errors.amount} {...register('amount')} />
+        <Field id="amount" label={direction === 'in' ? 'Amount received' : 'Amount paid'} error={errors.amount?.message}>
+          <AffixInput id="amount" prefix={currency} inputMode="decimal" aria-invalid={!!errors.amount} {...register('amount')} />
         </Field>
         <div className="-mt-2 flex gap-2 text-xs">
-          <button type="button" className="text-primary hover:underline" onClick={() => setValue('amount', minorToDecimalString(balance, invoice.currency))}>
+          <button type="button" className="text-primary hover:underline" onClick={() => setValue('amount', minorToDecimalString(balance, currency))}>
             Full balance
           </button>
           <span className="text-muted-foreground">·</span>
           <button
             type="button"
             className="text-primary hover:underline"
-            onClick={() => setValue('amount', minorToDecimalString(Math.round(balance / 2), invoice.currency))}
+            onClick={() => setValue('amount', minorToDecimalString(Math.round(balance / 2), currency))}
           >
             Half
           </button>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field id="date" label="Date received" error={errors.date?.message}>
+          <Field id="date" label={direction === 'in' ? 'Date received' : 'Date paid'} error={errors.date?.message}>
             <Input id="date" type="date" max={today} {...register('date')} />
           </Field>
           <Field id="method" label="Method">

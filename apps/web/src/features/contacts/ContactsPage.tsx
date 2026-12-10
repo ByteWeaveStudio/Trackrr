@@ -1,7 +1,7 @@
 import { can, sumInBase, type Client, type WithId } from '@trackrr/core'
 import { Plus } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { DataTable, type Column } from '@/components/DataTable'
 import { EmptyState } from '@/components/EmptyState'
 import { Money } from '@/components/Money'
@@ -22,7 +22,15 @@ export function ContactsPage({ kind }: { kind: ContactKind }) {
   const meta = CONTACT_KINDS[kind]
   const [search, setSearch] = useState('')
   const [view, setView] = useState<'active' | 'archived'>('active')
-  const [creating, setCreating] = useState(false)
+  // "?new=1" opens the form (used from the bill form when no vendor exists yet).
+  const [params, setParams] = useSearchParams()
+  const creating = params.get('new') === '1'
+  const setCreating = (open: boolean) =>
+    setParams((p) => {
+      if (open) p.set('new', '1')
+      else p.delete('new')
+      return p
+    })
   const canEdit = can.editRecords(org.role)
 
   const all = kind === 'clients' ? data.clients : data.vendors

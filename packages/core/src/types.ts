@@ -111,7 +111,7 @@ export interface ProjectFields {
 
 export type Project = ProjectFields & Audited;
 
-export const AUDIT_ENTITIES = ['clients', 'vendors', 'projects', 'invoices', 'payments'] as const;
+export const AUDIT_ENTITIES = ['clients', 'vendors', 'projects', 'invoices', 'payments', 'bills', 'expenses'] as const;
 export type AuditEntity = (typeof AUDIT_ENTITIES)[number];
 export type AuditAction = 'create' | 'update' | 'archive' | 'restore' | 'issue' | 'void';
 
@@ -211,4 +211,97 @@ export interface Payment extends AuditFields {
   voided: boolean;
   voidedAt: unknown;
   lastAuditId: string;
+}
+
+// ---------------------------------------------------------------------------
+// Payables & expenses
+// ---------------------------------------------------------------------------
+
+/**
+ * Expenses are the single cost ledger. A direct expense (card, cash…) stands
+ * alone; a vendor bill owns exactly one linked expense that mirrors it, so a
+ * bill's cost is never counted twice.
+ */
+export interface ExpenseFields {
+  description: string;
+  /** Integer minor units, > 0. */
+  amount: number;
+  currency: string;
+  fxRateToBase: number;
+  /** ISO date the cost was incurred. */
+  date: string;
+  category: string;
+  projectId: string | null;
+  vendorId: string | null;
+  /** Link to the receipt (Drive, Dropbox…); '' when none. */
+  receiptUrl: string;
+  notes: string;
+}
+
+export interface Expense extends ExpenseFields, AuditFields {
+  /** Set when the expense belongs to a bill; then it is edited through the bill. */
+  billId: string | null;
+  voided: boolean;
+  voidedAt: unknown;
+  lastAuditId: string;
+}
+
+/** Fields editable on an open bill. */
+export interface BillContent {
+  vendorId: string;
+  projectId: string | null;
+  /** The vendor's own invoice number. */
+  reference: string;
+  description: string;
+  category: string;
+  currency: string;
+  fxRateToBase: number;
+  /** Integer minor units, > 0. */
+  total: number;
+  issueDate: string;
+  dueDate: string;
+  /** Link to the bill document; '' when none. */
+  attachmentUrl: string;
+  notes: string;
+}
+
+export type BillState = 'open' | 'void';
+
+export interface Bill extends BillContent, AuditFields {
+  status: BillState;
+  expenseId: string;
+  /** Running total of non-void outgoing payments; rules keep it in step. */
+  amountPaid: number;
+  /** Last payment change: "<paymentId>" or "<paymentId>:void". */
+  paymentEvent: string | null;
+  voidedAt: unknown;
+  lastAuditId: string;
+}
+
+export type BillStatus = 'unpaid' | 'partially_paid' | 'overdue' | 'paid' | 'void';
+
+export const BILL_STATUS_LABELS: Record<BillStatus, string> = {
+  unpaid: 'Unpaid',
+  partially_paid: 'Partially paid',
+  overdue: 'Overdue',
+  paid: 'Paid',
+  void: 'Void',
+};
+
+/** Which fields of a bill its linked expense copies (rules check the same). */
+export function expenseFromBill(bill: BillContent, billId: string, voided = false): ExpenseFields & { billId: string; voided: boolean } {
+  return {
+    description: bill.description,
+    amount: bill.total,
+    currency: bill.currency,
+    fxRateToBase: bill.fxRateToBase,
+    date: bill.issueDate,
+    category: bill.category,
+    projectId: bill.projectId,
+    vendorId: bill.vendorId,
+    receiptUrl: bill.attachmentUrl,
+    notes: bill.notes,
+    billId,
+    voided,
+  };
 }

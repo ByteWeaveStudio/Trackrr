@@ -247,45 +247,152 @@ service cloud.firestore {
 
     // amountPaid may only move together with exactly one payment change in the
     // same batch: a new payment ("<id>") or a payment being voided ("<id>:void").
-    function paymentChange(orgId, invoiceId) {
+    // Shared by invoices (parentField 'invoiceId', live while 'issued') and
+    // bills (parentField 'billId', live while 'open').
+    function paymentChange(orgId, parentId, parentField, liveStatus) {
       let ev = request.resource.data.paymentEvent;
-      return resource.data.status == 'issued' && request.resource.data.status == 'issued'
+      return resource.data.status == liveStatus && request.resource.data.status == liveStatus
         && changedOnly(['amountPaid', 'paymentEvent', 'updatedAt', 'updatedBy'])
         && ev is string && ev != resource.data.paymentEvent
-        && ((!ev.matches('^.*:void$') && paymentRecorded(orgId, invoiceId, ev))
-            || (ev.matches('^[^:]+:void$') && paymentVoided(orgId, invoiceId, ev.split(':')[0])));
+        && ((!ev.matches('^.*:void$') && paymentRecorded(orgId, parentId, parentField, ev))
+            || (ev.matches('^[^:]+:void$') && paymentVoided(orgId, parentId, parentField, ev.split(':')[0])));
     }
 
-    function paymentRecorded(orgId, invoiceId, pid) {
+    function paymentRecorded(orgId, parentId, parentField, pid) {
       return !exists(paymentPath(orgId, pid))
-        && getAfter(paymentPath(orgId, pid)).data.invoiceId == invoiceId
+        && getAfter(paymentPath(orgId, pid)).data[parentField] == parentId
         && getAfter(paymentPath(orgId, pid)).data.voided == false
         && request.resource.data.amountPaid == resource.data.amountPaid + getAfter(paymentPath(orgId, pid)).data.amount;
     }
 
-    function paymentVoided(orgId, invoiceId, pid) {
-      return get(paymentPath(orgId, pid)).data.invoiceId == invoiceId
+    function paymentVoided(orgId, parentId, parentField, pid) {
+      return get(paymentPath(orgId, pid)).data[parentField] == parentId
         && get(paymentPath(orgId, pid)).data.voided == false
         && getAfter(paymentPath(orgId, pid)).data.voided == true
         && request.resource.data.amountPaid == resource.data.amountPaid - get(paymentPath(orgId, pid)).data.amount;
     }
 
-    function validIncomingPayment(orgId, paymentId) {
+    // The invoice ('in') or bill ('out') a payment belongs to.
+    function paymentParent(orgId, p) {
+      return p.direction == 'in' ? invoicePath(orgId, p.invoiceId) : billPath(orgId, p.billId);
+    }
+
+    function validPayment(orgId, paymentId) {
       let d = request.resource.data;
+      let parent = paymentParent(orgId, d);
       return d.keys().hasOnly(['direction', 'invoiceId', 'billId', 'amount', 'currency', 'date', 'method', 'reference',
              'notes', 'voided', 'voidedAt', 'lastAuditId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
-        && d.direction == 'in' && d.invoiceId is string && d.billId == null
+        && ((d.direction == 'in' && d.invoiceId is string && d.billId == null)
+            || (d.direction == 'out' && d.billId is string && d.invoiceId == null))
         && d.amount is int && d.amount > 0
         && isIsoDate(d.date)
         && d.method in ['bank_transfer', 'card', 'upi', 'cash', 'cheque', 'other']
         && optText(d.reference, 120) && optText(d.notes, 1000)
         && d.voided == false && d.voidedAt == null
-        && get(invoicePath(orgId, d.invoiceId)).data.status == 'issued'
-        && d.currency == get(invoicePath(orgId, d.invoiceId)).data.currency
-        && getAfter(invoicePath(orgId, d.invoiceId)).data.paymentEvent == paymentId
-        && getAfter(invoicePath(orgId, d.invoiceId)).data.amountPaid
-             == get(invoicePath(orgId, d.invoiceId)).data.amountPaid + d.amount
-        && getAfter(invoicePath(orgId, d.invoiceId)).data.amountPaid <= get(invoicePath(orgId, d.invoiceId)).data.total;
+        && get(parent).data.status == (d.direction == 'in' ? 'issued' : 'open')
+        && d.currency == get(parent).data.currency
+        && getAfter(parent).data.paymentEvent == paymentId
+        && getAfter(parent).data.amountPaid == get(parent).data.amountPaid + d.amount
+        && getAfter(parent).data.amountPaid <= get(parent).data.total;
+    }
+
+    // ---------- payables helpers ----------
+    function billPath(orgId, billId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/bills/$(billId);
+    }
+
+    function expensePath(orgId, expenseId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/expenses/$(expenseId);
+    }
+
+    // null, or the id of an existing doc in this org's collection.
+    function optRef(orgId, coll, id) {
+      return id == null || (id is string && exists(/databases/$(database)/documents/orgs/$(orgId)/$(coll)/$(id)));
+    }
+
+    // Receipts and bill documents are links to the user's own storage.
+    function isLink(v) {
+      return v is string && v.size() <= 1000 && (v == '' || v.matches('^https://[^\\s]+$'));
+    }
+
+    function validExpenseContent(orgId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['description', 'amount', 'currency', 'fxRateToBase', 'date', 'category', 'projectId',
+             'vendorId', 'receiptUrl', 'notes', 'billId', 'voided', 'voidedAt', 'lastAuditId',
+             'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && reqText(d.description, 200)
+        && isAmount(d.amount) && d.amount > 0
+        && validFx(orgId, d.currency, d.fxRateToBase)
+        && isIsoDate(d.date)
+        && reqText(d.category, 60)
+        && optRef(orgId, 'projects', d.projectId)
+        && optRef(orgId, 'vendors', d.vendorId)
+        && isLink(d.receiptUrl)
+        && optText(d.notes, 1000)
+        && d.voided is bool;
+    }
+
+    function validBillContent(orgId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['vendorId', 'projectId', 'reference', 'description', 'category', 'currency',
+             'fxRateToBase', 'total', 'issueDate', 'dueDate', 'attachmentUrl', 'notes', 'status', 'expenseId',
+             'amountPaid', 'paymentEvent', 'voidedAt', 'lastAuditId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && d.vendorId is string && optRef(orgId, 'vendors', d.vendorId)
+        && optRef(orgId, 'projects', d.projectId)
+        && optText(d.reference, 60)
+        && reqText(d.description, 200)
+        && reqText(d.category, 60)
+        && validFx(orgId, d.currency, d.fxRateToBase)
+        && isAmount(d.total) && d.total > 0
+        && isIsoDate(d.issueDate) && isIsoDate(d.dueDate) && d.dueDate >= d.issueDate
+        && isLink(d.attachmentUrl)
+        && optText(d.notes, 1000)
+        && d.expenseId is string
+        && isAmount(d.amountPaid) && d.amountPaid <= d.total
+        && d.status in ['open', 'void'];
+    }
+
+    // A bill's expense must mirror it after every bill write, so the cost is
+    // booked exactly once and always matches the bill.
+    function mirrorsBill(orgId, billId, b) {
+      let e = getAfter(expensePath(orgId, b.expenseId)).data;
+      return e.billId == billId
+        && e.description == b.description
+        && e.amount == b.total
+        && e.currency == b.currency
+        && e.fxRateToBase == b.fxRateToBase
+        && e.date == b.issueDate
+        && e.category == b.category
+        && e.projectId == b.projectId
+        && e.vendorId == b.vendorId
+        && e.voided == (b.status == 'void');
+    }
+
+    function editBill(orgId, billId) {
+      return resource.data.status == 'open' && request.resource.data.status == 'open'
+        && changedOnly(['vendorId', 'projectId', 'reference', 'description', 'category', 'currency', 'fxRateToBase',
+             'total', 'issueDate', 'dueDate', 'attachmentUrl', 'notes', 'updatedAt', 'updatedBy', 'lastAuditId'])
+        // payments are in the bill's currency, so it's fixed once anything is paid
+        && (resource.data.amountPaid == 0 || request.resource.data.currency == resource.data.currency)
+        && mirrorsBill(orgId, billId, request.resource.data)
+        && pairedWithAudit(orgId, 'bills', billId);
+    }
+
+    // open → void, only while nothing has been paid; its expense is voided too.
+    function voidBill(orgId, billId) {
+      return resource.data.status == 'open' && request.resource.data.status == 'void'
+        && resource.data.amountPaid == 0
+        && changedOnly(['status', 'voidedAt', 'updatedAt', 'updatedBy', 'lastAuditId'])
+        && request.resource.data.voidedAt == request.time
+        && mirrorsBill(orgId, billId, request.resource.data)
+        && pairedWithAudit(orgId, 'bills', billId);
+    }
+
+    // A bill's expense changes only in the same batch as a bill edit or void,
+    // carrying the bill's new audit id.
+    function changedWithBill(orgId, billId) {
+      return get(billPath(orgId, billId)).data.lastAuditId != getAfter(billPath(orgId, billId)).data.lastAuditId
+        && request.resource.data.lastAuditId == getAfter(billPath(orgId, billId)).data.lastAuditId;
     }
 
     function validContact(orgId) {
@@ -465,7 +572,7 @@ service cloud.firestore {
           && (editDraft(orgId, invoiceId)
               || issueInvoice(orgId, invoiceId)
               || voidInvoice(orgId, invoiceId)
-              || paymentChange(orgId, invoiceId));
+              || paymentChange(orgId, invoiceId, 'invoiceId', 'issued'));
         // Drafts have no number and no payments, so they can simply be deleted.
         allow delete: if hasRole(orgId, 'member') && resource.data.status == 'draft';
       }
@@ -487,7 +594,7 @@ service cloud.firestore {
       match /payments/{paymentId} {
         allow read: if isMember(orgId);
         allow create: if hasRole(orgId, 'member')
-          && validIncomingPayment(orgId, paymentId)
+          && validPayment(orgId, paymentId)
           && stampedCreate()
           && pairedWithAudit(orgId, 'payments', paymentId);
         // Payments are never edited: only voided (then re-recorded if needed).
@@ -496,8 +603,61 @@ service cloud.firestore {
           && changedOnly(['voided', 'voidedAt', 'updatedAt', 'updatedBy', 'lastAuditId'])
           && request.resource.data.voidedAt == request.time
           && stampedUpdate()
-          && getAfter(invoicePath(orgId, resource.data.invoiceId)).data.paymentEvent == paymentId + ':void'
+          && getAfter(paymentParent(orgId, resource.data)).data.paymentEvent == paymentId + ':void'
           && pairedWithAudit(orgId, 'payments', paymentId);
+        allow delete: if false;
+      }
+
+      // ---------- payables ----------
+      match /bills/{billId} {
+        allow read: if isMember(orgId);
+        // Created together with its expense (and audit entry) in one batch.
+        allow create: if hasRole(orgId, 'member')
+          && validBillContent(orgId)
+          && stampedCreate()
+          && request.resource.data.status == 'open'
+          && request.resource.data.amountPaid == 0
+          && request.resource.data.paymentEvent == null
+          && request.resource.data.voidedAt == null
+          && !exists(expensePath(orgId, request.resource.data.expenseId))
+          && mirrorsBill(orgId, billId, request.resource.data)
+          && pairedWithAudit(orgId, 'bills', billId);
+        allow update: if hasRole(orgId, 'member')
+          && stampedUpdate()
+          && createStampsUnchanged()
+          && validBillContent(orgId)
+          && request.resource.data.expenseId == resource.data.expenseId
+          && (editBill(orgId, billId)
+              || voidBill(orgId, billId)
+              || paymentChange(orgId, billId, 'billId', 'open'));
+        allow delete: if false;
+      }
+
+      // The single cost ledger. Direct expenses are audited on their own; a
+      // bill's expense is written only through the bill (see mirrorsBill).
+      match /expenses/{expenseId} {
+        allow read: if isMember(orgId);
+        allow create: if hasRole(orgId, 'member')
+          && validExpenseContent(orgId)
+          && stampedCreate()
+          && request.resource.data.voided == false
+          && request.resource.data.voidedAt == null
+          && ((request.resource.data.billId == null && pairedWithAudit(orgId, 'expenses', expenseId))
+              || (request.resource.data.billId is string
+                  && !exists(billPath(orgId, request.resource.data.billId))
+                  && getAfter(billPath(orgId, request.resource.data.billId)).data.expenseId == expenseId
+                  && request.resource.data.lastAuditId == getAfter(billPath(orgId, request.resource.data.billId)).data.lastAuditId));
+        allow update: if hasRole(orgId, 'member')
+          && validExpenseContent(orgId)
+          && stampedUpdate()
+          && createStampsUnchanged()
+          && request.resource.data.billId == resource.data.billId
+          && ((resource.data.billId == null && resource.data.voided == false
+               && ((request.resource.data.voided == false && request.resource.data.voidedAt == null)
+                   || (request.resource.data.voided == true && request.resource.data.voidedAt == request.time
+                       && changedOnly(['voided', 'voidedAt', 'updatedAt', 'updatedBy', 'lastAuditId'])))
+               && pairedWithAudit(orgId, 'expenses', expenseId))
+              || (resource.data.billId != null && changedWithBill(orgId, resource.data.billId)));
         allow delete: if false;
       }
 
@@ -508,7 +668,7 @@ service cloud.firestore {
         allow read: if isMember(orgId);
         allow create: if hasRole(orgId, 'member')
           && request.resource.data.keys().hasOnly(['entity', 'entityId', 'action', 'actorUid', 'actorName', 'at', 'changes'])
-          && request.resource.data.entity in ['clients', 'vendors', 'projects', 'invoices', 'payments']
+          && request.resource.data.entity in ['clients', 'vendors', 'projects', 'invoices', 'payments', 'bills', 'expenses']
           && reqText(request.resource.data.entityId, 128)
           && request.resource.data.action in ['create', 'update', 'archive', 'restore', 'issue', 'void']
           && request.resource.data.actorUid == request.auth.uid

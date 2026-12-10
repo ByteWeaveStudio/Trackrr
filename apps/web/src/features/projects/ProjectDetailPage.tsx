@@ -1,6 +1,6 @@
-import { can, formatMoney, summarizeReceivables, toBase } from '@trackrr/core'
+import { can, computeFinancials, formatMoney, toBase, type Expense, type WithId } from '@trackrr/core'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
-import { Archive, ArchiveRestore, FileText, Pencil, Plus, SearchX } from 'lucide-react'
+import { Archive, ArchiveRestore, FileText, Pencil, Plus, Receipt, SearchX } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -19,7 +19,10 @@ import { friendlyError } from '@/lib/utils'
 import { useOrgData } from '@/org/OrgDataProvider'
 import { useOrg } from '@/org/OrgProvider'
 import { useToday } from '@/org/useToday'
+import { ExpenseFormSheet } from '@/features/expenses/ExpenseFormSheet'
+import { ExpensesTable } from '@/features/expenses/ExpensesTable'
 import { InvoicesTable } from '@/features/invoices/InvoicesTable'
+import { BillsTable } from '@/features/payables/BillsTable'
 import { projectFieldLabels } from './fields'
 import { ProjectFormSheet } from './ProjectFormSheet'
 
@@ -27,15 +30,21 @@ export function ProjectDetailPage() {
   const { id = '' } = useParams()
   const org = useOrg()
   const user = useUser()
-  const { projects, clients, invoices, loading } = useOrgData()
+  const { projects, clients, invoices, bills, expenses, loading } = useOrgData()
   const today = useToday()
   const [editing, setEditing] = useState(false)
+  const [expenseSheet, setExpenseSheet] = useState<{ existing: WithId<Expense> | null } | null>(null)
   const [confirmArchive, setConfirmArchive] = useState(false)
   const canEdit = can.editRecords(org.role)
 
   const project = projects.find((p) => p.id === id)
   const projectInvoices = useMemo(() => invoices.filter((i) => i.projectId === id), [invoices, id])
-  const rec = useMemo(() => summarizeReceivables(projectInvoices, org.baseCurrency, today), [projectInvoices, org.baseCurrency, today])
+  const projectBills = useMemo(() => bills.filter((b) => b.projectId === id), [bills, id])
+  const projectExpenses = useMemo(() => expenses.filter((e) => e.projectId === id && !e.voided), [expenses, id])
+  const fin = useMemo(
+    () => computeFinancials({ invoices: projectInvoices, expenses: projectExpenses, bills: projectBills }, org.baseCurrency, today),
+    [projectInvoices, projectExpenses, projectBills, org.baseCurrency, today],
+  )
   const client = project?.clientId ? clients.find((c) => c.id === project.clientId) : undefined
 
   const fieldLabels = useMemo(
@@ -62,6 +71,8 @@ export function ProjectDetailPage() {
   const contractBase = toBase(project.contractValue, project.currency, org.baseCurrency, project.fxRateToBase)
   const plannedMargin = project.budget == null ? null : project.contractValue - project.budget
   const marginPct = plannedMargin != null && project.contractValue > 0 ? (plannedMargin / project.contractValue) * 100 : null
+  const budgetBase = project.budget == null ? null : toBase(project.budget, project.currency, org.baseCurrency, project.fxRateToBase)
+  const budgetUsed = budgetBase ? Math.round((fin.costs / budgetBase) * 100) : null
 
   let timelineHint: string | undefined
   if (project.endDate) {
@@ -133,19 +144,39 @@ export function ProjectDetailPage() {
           </div>
 
           <section>
-            <h2 className="mb-3 text-sm font-semibold">Receivables <span className="font-normal text-muted-foreground">in {org.baseCurrency}</span></h2>
+            <h2 className="mb-3 text-sm font-semibold">Financials <span className="font-normal text-muted-foreground">in {org.baseCurrency}</span></h2>
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <StatCard
                 label="Invoiced"
-                value={<Money amount={rec.invoiced} currency={org.baseCurrency} />}
-                hint={contractBase > 0 ? `${Math.round((rec.invoiced / contractBase) * 100)}% of contract` : undefined}
+                value={<Money amount={fin.invoiced} currency={org.baseCurrency} />}
+                hint={contractBase > 0 ? `${Math.round((fin.invoiced / contractBase) * 100)}% of contract` : undefined}
               />
-              <StatCard label="Received" value={<Money amount={rec.received} currency={org.baseCurrency} />} />
-              <StatCard label="Outstanding" value={<Money amount={rec.outstanding} currency={org.baseCurrency} />} />
               <StatCard
-                label="Overdue"
-                value={<Money amount={rec.overdue} currency={org.baseCurrency} className={rec.overdue ? 'text-negative' : ''} />}
-                hint={rec.overdueCount ? `${rec.overdueCount} invoice${rec.overdueCount === 1 ? '' : 's'}` : undefined}
+                label="Received"
+                value={<Money amount={fin.received} currency={org.baseCurrency} />}
+                hint={
+                  fin.receivable ? (
+                    <span className={fin.overdueReceivable ? 'text-negative' : undefined}>
+                      {formatMoney(fin.receivable, org.baseCurrency)} outstanding{fin.overdueReceivable ? ', some overdue' : ''}
+                    </span>
+                  ) : undefined
+                }
+              />
+              <StatCard
+                label="Costs"
+                value={<Money amount={fin.costs} currency={org.baseCurrency} />}
+                hint={
+                  budgetUsed != null ? (
+                    <span className={budgetUsed > 100 ? 'text-negative' : undefined}>{budgetUsed}% of budget</span>
+                  ) : fin.payable ? (
+                    `${formatMoney(fin.payable, org.baseCurrency)} still to pay`
+                  ) : undefined
+                }
+              />
+              <StatCard
+                label="Profit"
+                value={<Money amount={fin.profit} currency={org.baseCurrency} className={fin.profit < 0 ? 'text-negative' : ''} />}
+                hint={fin.margin != null ? `${Math.round(fin.margin * 100)}% margin · cash ${formatMoney(fin.cashProfit, org.baseCurrency)}` : 'Invoiced minus costs'}
               />
             </div>
           </section>
@@ -174,6 +205,44 @@ export function ProjectDetailPage() {
               }
             />
           </section>
+
+          <section>
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Bills</h2>
+              {canEdit ? (
+                <Button variant="secondary" size="sm" asChild>
+                  <Link to={`/o/${org.id}/payables?new=1&project=${project.id}`}>
+                    <Plus />
+                    Add bill
+                  </Link>
+                </Button>
+              ) : null}
+            </div>
+            <BillsTable
+              bills={projectBills}
+              empty={<EmptyState icon={FileText} title="No bills yet" description="Vendor and contractor bills for this project will appear here." />}
+            />
+          </section>
+
+          <section>
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Expenses</h2>
+              {canEdit ? (
+                <Button variant="secondary" size="sm" onClick={() => setExpenseSheet({ existing: null })}>
+                  <Plus />
+                  Record expense
+                </Button>
+              ) : null}
+            </div>
+            <ExpensesTable
+              expenses={projectExpenses}
+              showProject={false}
+              onEdit={canEdit ? (e) => setExpenseSheet({ existing: e }) : undefined}
+              empty={
+                <EmptyState icon={Receipt} title="No expenses yet" description="Costs for this project, including bills, will appear here." />
+              }
+            />
+          </section>
         </div>
 
         <div className="space-y-6">
@@ -191,6 +260,12 @@ export function ProjectDetailPage() {
       </div>
 
       <ProjectFormSheet open={editing} onOpenChange={setEditing} existing={project} />
+      <ExpenseFormSheet
+        open={!!expenseSheet}
+        onOpenChange={(o) => !o && setExpenseSheet(null)}
+        existing={expenseSheet?.existing ?? null}
+        defaults={{ projectId: project.id }}
+      />
       <ConfirmDialog
         open={confirmArchive}
         onOpenChange={setConfirmArchive}

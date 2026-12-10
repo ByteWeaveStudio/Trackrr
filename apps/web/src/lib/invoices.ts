@@ -86,25 +86,3 @@ export async function recordInvoicePayment(
     })
   })
 }
-
-export async function voidInvoicePayment(orgId: string, paymentId: string, user: User): Promise<void> {
-  await runTransaction(db, async (tx) => {
-    const payRef = doc(db, 'orgs', orgId, 'payments', paymentId)
-    const pay = (await tx.get(payRef)).data()
-    if (!pay || pay.voided) throw new Error('Payment is already void')
-    const invRef = doc(db, 'orgs', orgId, 'invoices', pay.invoiceId as string)
-    const inv = (await tx.get(invRef)).data() as Invoice
-    const auditRef = doc(collection(db, 'orgs', orgId, 'auditLog'))
-    tx.set(auditRef, {
-      entity: 'payments', entityId: paymentId, action: 'void', actorUid: user.uid, actorName: actor(user),
-      at: serverTimestamp(), changes: { voided: { from: false, to: true } },
-    })
-    tx.update(payRef, {
-      voided: true, voidedAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: user.uid, lastAuditId: auditRef.id,
-    })
-    tx.update(invRef, {
-      amountPaid: inv.amountPaid - (pay.amount as number), paymentEvent: `${paymentId}:void`,
-      updatedAt: serverTimestamp(), updatedBy: user.uid,
-    })
-  })
-}

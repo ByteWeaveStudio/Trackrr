@@ -1,4 +1,4 @@
-import { daysOverdue, formatIsoDate, invoiceBalance, invoiceStatus, type Invoice, type WithId } from '@trackrr/core'
+import { daysOverdue, formatIsoDate, invoiceBalance, invoiceStatus, toBase, type Invoice, type WithId } from '@trackrr/core'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { DataTable } from '@/components/DataTable'
@@ -81,14 +81,14 @@ export function InvoicesTable({
           header: 'Total',
           align: 'right',
           hideBelow: 'md',
-          sortValue: (i) => i.total * i.fxRateToBase,
+          sortValue: (i) => toBase(i.total, i.currency, org.baseCurrency, i.fxRateToBase),
           cell: (i) => <Money amount={i.total} currency={i.currency} muted />,
         },
         {
           id: 'balance',
           header: 'Balance',
           align: 'right',
-          sortValue: (i) => invoiceBalance(i) * i.fxRateToBase,
+          sortValue: (i) => toBase(invoiceBalance(i), i.currency, org.baseCurrency, i.fxRateToBase),
           cell: (i) =>
             i.status === 'draft' ? (
               <Money amount={i.total} currency={i.currency} muted />

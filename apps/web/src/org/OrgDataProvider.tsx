@@ -1,5 +1,5 @@
-import type { Client, Invoice, Payment, Project, Vendor, WithId } from '@trackrr/core'
-import { collection, onSnapshot, type DocumentData } from 'firebase/firestore'
+import type { Bill, Client, Expense, Invoice, Payment, Project, Vendor, WithId } from '@trackrr/core'
+import { collection, doc, onSnapshot, type DocumentData } from 'firebase/firestore'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { db } from '@/lib/firebase'
 
@@ -9,14 +9,18 @@ interface OrgData {
   projects: WithId<Project>[]
   invoices: WithId<Invoice>[]
   payments: WithId<Payment>[]
+  bills: WithId<Bill>[]
+  expenses: WithId<Expense>[]
+  /** Expense categories from settings, in the admin's order. */
+  categories: string[]
   loading: boolean
   error: string | null
 }
 
 const OrgDataContext = createContext<OrgData | null>(null)
 
-type Key = 'clients' | 'vendors' | 'projects' | 'invoices' | 'payments'
-const KEYS: Key[] = ['clients', 'vendors', 'projects', 'invoices', 'payments']
+type Key = 'clients' | 'vendors' | 'projects' | 'invoices' | 'payments' | 'bills' | 'expenses'
+const KEYS: Key[] = ['clients', 'vendors', 'projects', 'invoices', 'payments', 'bills', 'expenses']
 
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
 
@@ -26,16 +30,26 @@ const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompar
  */
 export function OrgDataProvider({ orgId, children }: { orgId: string; children: ReactNode }) {
   const [data, setData] = useState<Partial<Record<Key, WithId<DocumentData>[]>>>({})
+  const [categories, setCategories] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     setData({})
+    setCategories([])
     setError(null)
+    const onError = (err: { code: string }) => setError(err.code === 'resource-exhausted' ? 'quota' : err.code)
     const unsubs = KEYS.map((key) =>
       onSnapshot(
         collection(db, 'orgs', orgId, key),
         (snap) => setData((prev) => ({ ...prev, [key]: snap.docs.map((d) => ({ id: d.id, ...d.data() })) })),
-        (err) => setError(err.code === 'resource-exhausted' ? 'quota' : err.code),
+        onError,
+      ),
+    )
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'orgs', orgId, 'settings', 'categories'),
+        (snap) => setCategories((snap.data()?.expense as string[] | undefined) ?? []),
+        onError,
       ),
     )
     return () => unsubs.forEach((u) => u())
@@ -51,10 +65,13 @@ export function OrgDataProvider({ orgId, children }: { orgId: string; children: 
         .slice()
         .sort((a, b) => b.issueDate.localeCompare(a.issueDate) || (b.seq ?? Infinity) - (a.seq ?? Infinity)),
       payments: ((data.payments ?? []) as WithId<Payment>[]).slice().sort((a, b) => b.date.localeCompare(a.date)),
+      bills: ((data.bills ?? []) as WithId<Bill>[]).slice().sort((a, b) => b.issueDate.localeCompare(a.issueDate)),
+      expenses: ((data.expenses ?? []) as WithId<Expense>[]).slice().sort((a, b) => b.date.localeCompare(a.date)),
+      categories,
       loading: KEYS.some((k) => !data[k]) && !error,
       error,
     }),
-    [data, error],
+    [data, categories, error],
   )
 
   return <OrgDataContext.Provider value={value}>{children}</OrgDataContext.Provider>

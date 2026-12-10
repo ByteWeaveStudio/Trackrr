@@ -23,14 +23,15 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { deleteDraft, issueInvoice, voidInvoice, voidInvoicePayment } from '@/lib/invoices'
+import { PaymentFormSheet } from '@/components/PaymentFormSheet'
+import { deleteDraft, issueInvoice, recordInvoicePayment, voidInvoice } from '@/lib/invoices'
+import { voidPayment } from '@/lib/payments'
 import { cn, friendlyError } from '@/lib/utils'
 import { useOrgData } from '@/org/OrgDataProvider'
 import { useOrg } from '@/org/OrgProvider'
 import { useToday } from '@/org/useToday'
 import { downloadInvoicePdf } from './downloadPdf'
 import { InvoiceDocument } from './InvoiceDocument'
-import { PaymentFormSheet } from './PaymentFormSheet'
 
 type Confirm = { kind: 'issue' } | { kind: 'delete' } | { kind: 'void' } | { kind: 'voidPayment'; payment: WithId<Payment> } | null
 
@@ -241,7 +242,17 @@ export function InvoiceDetailPage() {
         </div>
       </div>
 
-      {invoice.status === 'issued' ? <PaymentFormSheet invoice={invoice} open={paying} onOpenChange={setPaying} /> : null}
+      {invoice.status === 'issued' ? (
+        <PaymentFormSheet
+          open={paying}
+          onOpenChange={setPaying}
+          currency={invoice.currency}
+          balance={balance}
+          documentLabel={invoice.number ?? ''}
+          direction="in"
+          onRecord={(values) => recordInvoicePayment(org.id, invoice.id, values, user)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={confirm?.kind === 'issue'}
@@ -305,7 +316,7 @@ export function InvoiceDetailPage() {
         onConfirm={async () => {
           if (confirm?.kind !== 'voidPayment') return
           try {
-            await voidInvoicePayment(org.id, confirm.payment.id, user)
+            await voidPayment(org.id, confirm.payment.id, user)
             toast.success('Payment voided')
           } catch (err) {
             toast.error(errorMessage(err))
