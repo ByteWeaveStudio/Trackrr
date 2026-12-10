@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { signInWithEmailAndPassword } from 'firebase/auth'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { z } from 'zod'
 import { Button } from '@/components/ui/button'
 import { Field } from '@/components/ui/field'
@@ -18,6 +18,7 @@ const schema = z.object({
 })
 
 export function SignInPage() {
+  const location = useLocation()
   const [formError, setFormError] = useState<string | null>(null)
   const { register, handleSubmit, formState } = useForm({ resolver: zodResolver(schema) })
   const { errors, isSubmitting } = formState
@@ -29,7 +30,7 @@ export function SignInPage() {
       footer={
         <>
           New here?{' '}
-          <Link to="/signup" className="font-medium text-primary hover:underline">
+          <Link to="/signup" state={location.state} className="font-medium text-primary hover:underline">
             Create an account
           </Link>
         </>

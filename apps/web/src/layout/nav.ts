@@ -4,6 +4,7 @@ import {
   BarChart3,
   Building2,
   FolderKanban,
+  History,
   LayoutDashboard,
   Receipt,
   Settings,
@@ -54,6 +55,8 @@ export const NAV_SECTIONS: { title?: string; items: NavItem[] }[] = [
     items: [
       { path: 'reports', label: 'Reports', icon: BarChart3, phase: 5,
         description: 'Trends, project profitability, client revenue and ageing.' },
+      { path: 'activity', label: 'Activity', icon: History, phase: 6,
+        description: 'Who changed what, across the whole organization.' },
     ],
   },
 ]

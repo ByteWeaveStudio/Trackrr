@@ -8,6 +8,7 @@ import { OrgLayout } from '@/org/OrgLayout'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { OnboardingPage } from '@/pages/OnboardingPage'
 import { RootRedirect } from '@/pages/RootRedirect'
+import { AcceptInvitePage } from '@/pages/AcceptInvitePage'
 import { SectionPage } from '@/pages/SectionPage'
 import { ContactDetailPage } from '@/features/contacts/ContactDetailPage'
 import { ContactsPage } from '@/features/contacts/ContactsPage'
@@ -20,11 +21,12 @@ import { InvoiceEditorPage } from '@/features/invoices/InvoiceEditorPage'
 import { InvoicesPage } from '@/features/invoices/InvoicesPage'
 import { DashboardPage } from '@/features/dashboard/DashboardPage'
 import { ReportsPage } from '@/features/reports/ReportsPage'
+import { ActivityPage } from '@/features/activity/ActivityPage'
 import { ExpensesPage } from '@/features/expenses/ExpensesPage'
 import { BillDetailPage } from '@/features/payables/BillDetailPage'
 import { BillsPage } from '@/features/payables/BillsPage'
 
-const BUILT = new Set(['dashboard', 'projects', 'clients', 'vendors', 'settings', 'receivables', 'payables', 'expenses', 'reports'])
+const BUILT = new Set(['dashboard', 'projects', 'clients', 'vendors', 'settings', 'receivables', 'payables', 'expenses', 'reports', 'activity'])
 
 export const router = createBrowserRouter([
   {
@@ -40,6 +42,7 @@ export const router = createBrowserRouter([
     children: [
       { path: '/', element: <RootRedirect /> },
       { path: '/onboarding', element: <OnboardingPage /> },
+      { path: '/invite/:orgId/:inviteId', element: <AcceptInvitePage /> },
       {
         path: '/o/:orgId',
         element: <OrgLayout />,
@@ -47,6 +50,7 @@ export const router = createBrowserRouter([
           { index: true, element: <Navigate to="dashboard" replace /> },
           { path: 'dashboard', element: <DashboardPage /> },
           { path: 'reports', element: <ReportsPage /> },
+          { path: 'activity', element: <ActivityPage /> },
           { path: 'projects', element: <ProjectsPage /> },
           { path: 'projects/:id', element: <ProjectDetailPage /> },
           { path: 'clients', element: <ContactsPage key="clients" kind="clients" /> },

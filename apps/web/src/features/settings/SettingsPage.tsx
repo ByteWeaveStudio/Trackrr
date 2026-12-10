@@ -6,18 +6,15 @@ import {
   currencyName,
   orgSettingsSchema,
   type BillingSettingsInput,
-  type Member,
   type OrgSettingsInput,
-  type WithId,
 } from '@trackrr/core'
-import { arrayRemove, arrayUnion, collection, doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore'
+import { arrayRemove, arrayUnion, doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore'
 import { Lock, Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { useUser } from '@/auth/AuthProvider'
 import { PageHeader } from '@/components/PageHeader'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Field } from '@/components/ui/field'
@@ -25,6 +22,8 @@ import { Input, NativeSelect, Textarea } from '@/components/ui/input'
 import { db } from '@/lib/firebase'
 import { friendlyError } from '@/lib/utils'
 import { useOrg } from '@/org/OrgProvider'
+import { ExportSection } from './ExportSection'
+import { TeamSection } from './TeamSection'
 
 const MONTHS = Array.from({ length: 12 }, (_, i) =>
   new Intl.DateTimeFormat(undefined, { month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(2026, i, 1))),
@@ -283,48 +282,6 @@ function Categories({ readOnly }: { readOnly: boolean }) {
   )
 }
 
-function Members() {
-  const org = useOrg()
-  const user = useUser()
-  const [members, setMembers] = useState<WithId<Member>[] | null>(null)
-
-  useEffect(
-    () =>
-      onSnapshot(
-        collection(db, 'orgs', org.id, 'members'),
-        (s) => setMembers(s.docs.map((d) => ({ id: d.id, ...(d.data() as Member) }))),
-        () => setMembers([]),
-      ),
-    [org.id],
-  )
-
-  return (
-    <Card>
-      {members === null ? (
-        <p className="px-5 py-4 text-sm text-muted-foreground">Loading…</p>
-      ) : (
-        <ul className="divide-y divide-border">
-          {members.map((m) => (
-            <li key={m.id} className="flex items-center gap-3 px-5 py-3">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">
-                  {m.displayName ?? m.email ?? 'Unnamed'}
-                  {m.uid === user.uid ? <span className="font-normal text-muted-foreground"> (you)</span> : null}
-                </p>
-                {m.displayName && m.email ? <p className="truncate text-xs text-muted-foreground">{m.email}</p> : null}
-              </div>
-              <Badge tone={m.role === 'owner' ? 'blue' : 'neutral'} className="capitalize">
-                {m.role}
-              </Badge>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="border-t border-border px-5 py-3 text-xs text-muted-foreground">Inviting teammates is coming soon.</p>
-    </Card>
-  )
-}
-
 export function SettingsPage() {
   const org = useOrg()
   const readOnly = !can.manageSettings(org.role)
@@ -343,8 +300,11 @@ export function SettingsPage() {
       <Section title="Expense categories" description="Used to group expenses in reports.">
         <Categories readOnly={readOnly} />
       </Section>
-      <Section title="Members" description="People who can access this organization.">
-        <Members />
+      <Section title="Team" description="People who can access this organization, and what they can do.">
+        <TeamSection />
+      </Section>
+      <Section title="Export data" description="Take your records with you, for your accountant or your own backups.">
+        <ExportSection />
       </Section>
     </div>
   )

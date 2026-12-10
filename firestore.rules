@@ -68,6 +68,32 @@ service cloud.firestore {
         && getAfter(orgPath(orgId)).data.createdBy == request.auth.uid;
     }
 
+    // ---------- team helpers ----------
+    function invitePath(orgId, inviteId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/invites/$(inviteId);
+    }
+
+    // Invites are bound to an email address, so the address must be proven.
+    function verifiedEmail() {
+      return request.auth.token.get('email', null) is string
+        && request.auth.token.get('email_verified', false) == true;
+    }
+
+    function tokenEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function openInviteFor(invite) {
+      return invite.status == 'pending'
+        && invite.expiresAt > request.time
+        && invite.email == tokenEmail();
+    }
+
+    // Only owners grant, change or remove the admin role.
+    function canAssign(orgId, role) {
+      return role in ['member', 'viewer'] || (role == 'admin' && hasRole(orgId, 'owner'));
+    }
+
     function validOrgFields() {
       let d = request.resource.data;
       return d.name is string && d.name.size() >= 2 && d.name.size() <= 80
@@ -487,19 +513,85 @@ service cloud.firestore {
         && stampedUpdate()
         && validOrgFields();
 
-      // Owner bootstrap only, for now. Invites and role changes arrive in phase 6.
+      // Joined two ways: the owner bootstrap when the org is created, or by
+      // accepting an open invite for the caller's verified email, in the same
+      // batch that marks the invite accepted (so each invite works once).
       match /members/{memberUid} {
         allow read: if isMember(orgId);
-        allow create: if isCreatingOrg(orgId)
+        allow create: if signedIn()
           && memberUid == request.auth.uid
-          && request.resource.data.keys().hasOnly(['uid', 'role', 'email', 'displayName', 'joinedAt'])
           && request.resource.data.uid == request.auth.uid
-          && request.resource.data.role == 'owner'
           && request.resource.data.email == request.auth.token.get('email', null)
-          && (request.resource.data.displayName == null
-              || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100))
-          && request.resource.data.joinedAt == request.time;
-        allow update, delete: if false;
+          && (request.resource.data.displayName == null || optText(request.resource.data.displayName, 100))
+          && request.resource.data.joinedAt == request.time
+          && (
+            (isCreatingOrg(orgId)
+              && request.resource.data.keys().hasOnly(['uid', 'role', 'email', 'displayName', 'joinedAt'])
+              && request.resource.data.role == 'owner')
+            || (verifiedEmail()
+              && request.resource.data.keys().hasOnly(['uid', 'role', 'email', 'displayName', 'joinedAt', 'inviteId'])
+              && request.resource.data.inviteId is string
+              && openInviteFor(get(invitePath(orgId, request.resource.data.inviteId)).data)
+              && request.resource.data.role == get(invitePath(orgId, request.resource.data.inviteId)).data.role
+              && getAfter(invitePath(orgId, request.resource.data.inviteId)).data.status == 'accepted')
+          );
+        // Admins change roles below owner; never their own, never the owner's.
+        allow update: if hasRole(orgId, 'admin')
+          && memberUid != request.auth.uid
+          && resource.data.role != 'owner'
+          && changedOnly(['role', 'updatedAt', 'updatedBy'])
+          && stampedUpdate()
+          && canAssign(orgId, resource.data.role)
+          && canAssign(orgId, request.resource.data.role);
+        // Anyone but the owner may leave; admins remove people below them.
+        allow delete: if signedIn() && resource.data.role != 'owner'
+          && (memberUid == request.auth.uid
+              || (hasRole(orgId, 'admin') && canAssign(orgId, resource.data.role)));
+      }
+
+      // Invite ids are random tokens shared as a link. Admins see them all;
+      // the invitee can read only one addressed to them.
+      match /invites/{inviteId} {
+        allow list: if hasRole(orgId, 'admin');
+        allow get: if hasRole(orgId, 'admin')
+          || (signedIn() && request.auth.token.get('email', null) is string && resource.data.email == tokenEmail());
+        allow create: if hasRole(orgId, 'admin')
+          && inviteId.size() >= 20 && inviteId.size() <= 64
+          && request.resource.data.keys().hasOnly(['email', 'role', 'status', 'orgName', 'invitedBy', 'invitedByName', 'createdAt', 'expiresAt'])
+          && request.resource.data.email is string
+          && request.resource.data.email.size() <= 200
+          && request.resource.data.email == request.resource.data.email.lower()
+          && request.resource.data.email.matches('^[^@ ]+@[^@ ]+[.][^@ ]+$')
+          && canAssign(orgId, request.resource.data.role)
+          && request.resource.data.status == 'pending'
+          && request.resource.data.orgName == get(orgPath(orgId)).data.name
+          && request.resource.data.invitedBy == request.auth.uid
+          && (request.resource.data.invitedByName == null || optText(request.resource.data.invitedByName, 120))
+          && request.resource.data.createdAt == request.time
+          // 14 days from the client's clock; a day either way allows for skew
+          && request.resource.data.expiresAt is timestamp
+          && request.resource.data.expiresAt > request.time + duration.value(13, 'd')
+          && request.resource.data.expiresAt < request.time + duration.value(15, 'd');
+        allow update: if signedIn() && resource.data.status == 'pending'
+          && (
+            // revoke
+            (hasRole(orgId, 'admin')
+              && canAssign(orgId, resource.data.role)
+              && changedOnly(['status', 'revokedBy', 'revokedAt'])
+              && request.resource.data.status == 'revoked'
+              && request.resource.data.revokedBy == request.auth.uid
+              && request.resource.data.revokedAt == request.time)
+            // accept, together with creating the caller's membership
+            || (verifiedEmail()
+              && openInviteFor(resource.data)
+              && changedOnly(['status', 'acceptedBy', 'acceptedAt'])
+              && request.resource.data.status == 'accepted'
+              && request.resource.data.acceptedBy == request.auth.uid
+              && request.resource.data.acceptedAt == request.time
+              && !exists(memberPath(orgId))
+              && getAfter(memberPath(orgId)).data.get('inviteId', null) == inviteId)
+          );
+        allow delete: if false;
       }
 
       // Invoice counter: initialised at org creation.
