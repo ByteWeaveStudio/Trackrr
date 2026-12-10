@@ -18,11 +18,12 @@ import { SettingsPage } from '@/features/settings/SettingsPage'
 import { InvoiceDetailPage } from '@/features/invoices/InvoiceDetailPage'
 import { InvoiceEditorPage } from '@/features/invoices/InvoiceEditorPage'
 import { InvoicesPage } from '@/features/invoices/InvoicesPage'
+import { DashboardPage } from '@/features/dashboard/DashboardPage'
 import { ExpensesPage } from '@/features/expenses/ExpensesPage'
 import { BillDetailPage } from '@/features/payables/BillDetailPage'
 import { BillsPage } from '@/features/payables/BillsPage'
 
-const BUILT = new Set(['projects', 'clients', 'vendors', 'settings', 'receivables', 'payables', 'expenses'])
+const BUILT = new Set(['dashboard', 'projects', 'clients', 'vendors', 'settings', 'receivables', 'payables', 'expenses'])
 
 export const router = createBrowserRouter([
   {
@@ -43,6 +44,7 @@ export const router = createBrowserRouter([
         element: <OrgLayout />,
         children: [
           { index: true, element: <Navigate to="dashboard" replace /> },
+          { path: 'dashboard', element: <DashboardPage /> },
           { path: 'projects', element: <ProjectsPage /> },
           { path: 'projects/:id', element: <ProjectDetailPage /> },
           { path: 'clients', element: <ContactsPage key="clients" kind="clients" /> },

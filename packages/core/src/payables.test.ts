@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeFinancials } from './finance.ts';
+import { computeFinancials, financialsByProject, lastMonths, monthlyTrend, summarizePeriod } from './finance.ts';
 import { billBalance, billStatus, summarizeExpenses, summarizePayables } from './payables.ts';
 import { emptyBillForm, emptyExpenseForm, linkSchema, makeBillFormSchema, makeExpenseFormSchema } from './schemas.ts';
 import { expenseFromBill, type Bill, type Expense, type Invoice } from './types.ts';
@@ -134,5 +134,62 @@ describe('expense and bill forms', () => {
     expect(linkSchema.safeParse('http://example.com/x').success).toBe(false);
     expect(linkSchema.safeParse('javascript:alert(1)').success).toBe(false);
     expect(linkSchema.safeParse('https://nohost').success).toBe(false);
+  });
+});
+
+describe('summarizePeriod & monthlyTrend', () => {
+  const inv = (id: string, issueDate: string, total: number, over: Partial<Invoice> = {}) =>
+    ({ id, status: 'issued', currency: 'INR', fxRateToBase: 1, total, amountPaid: 0, issueDate, dueDate: issueDate, ...over }) as Invoice & { id: string };
+  const pay = (over: Record<string, unknown>) =>
+    ({ direction: 'in', invoiceId: null, billId: null, amount: 0, currency: 'INR', date: '', voided: false, ...over }) as never;
+
+  const records = {
+    invoices: [
+      inv('i1', '2026-05-10', 10000),
+      inv('i2', '2026-06-02', 100, { currency: 'USD', fxRateToBase: 80 }),
+      inv('i3', '2026-06-03', 99999, { status: 'draft' }),
+      inv('i4', '2026-06-04', 99999, { status: 'void' }),
+    ],
+    bills: [{ ...bill({ total: 5000 }), id: 'b1' }],
+    expenses: [
+      { ...expense(), ...expenseFromBill(bill({ total: 5000, issueDate: '2026-06-01' }), 'b1') },
+      expense({ date: '2026-06-05', amount: 700 }),
+      expense({ date: '2026-06-06', amount: 9999, voided: true }),
+    ],
+    payments: [
+      pay({ invoiceId: 'i1', amount: 4000, date: '2026-06-01' }),
+      pay({ invoiceId: 'i2', amount: 50, currency: 'USD', date: '2026-06-20' }),
+      pay({ invoiceId: 'i1', amount: 1000, date: '2026-06-21', voided: true }),
+      pay({ direction: 'out', billId: 'b1', amount: 2000, date: '2026-06-25' }),
+    ],
+  };
+
+  it('splits accrual and cash for a period, ignoring drafts and voids', () => {
+    const june = summarizePeriod(records, 'INR', { from: '2026-06-01', to: '2026-06-30' });
+    expect(june.revenue).toBe(8000);
+    expect(june.costs).toBe(5000 + 700);
+    expect(june.profit).toBe(8000 - 5700);
+    expect(june.cashIn).toBe(4000 + 4000);
+    expect(june.cashOut).toBe(700 + 2000);
+    expect(june.netCash).toBe(8000 - 2700);
+    expect(summarizePeriod(records, 'INR', null).revenue).toBe(18000);
+  });
+
+  it('builds a monthly series ending this month', () => {
+    expect(lastMonths('2026-02-15', 3)).toEqual(['2025-12', '2026-01', '2026-02']);
+    const t = monthlyTrend(records, 'INR', lastMonths('2026-06-30', 2));
+    expect(t.map((p) => [p.month, p.revenue, p.costs])).toEqual([
+      ['2026-05', 10000, 0],
+      ['2026-06', 8000, 5700],
+    ]);
+  });
+});
+
+describe('financialsByProject', () => {
+  it('groups records per project and skips overheads', () => {
+    const inv = { status: 'issued', currency: 'INR', fxRateToBase: 1, total: 9000, amountPaid: 0, dueDate: '2026-07-01', projectId: 'p1' } as Invoice;
+    const m = financialsByProject({ invoices: [inv], expenses: [expense({ projectId: 'p1', amount: 1000 }), expense({ amount: 50 })], bills: [] }, 'INR', TODAY);
+    expect([...m.keys()]).toEqual(['p1']);
+    expect(m.get('p1')).toMatchObject({ invoiced: 9000, costs: 1000, profit: 8000 });
   });
 });

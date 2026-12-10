@@ -1,4 +1,4 @@
-import { can, computeFinancials, formatMoney, toBase, type Expense, type WithId } from '@trackrr/core'
+import { can, computeFinancials, formatMoney, lastMonths, monthlyTrend, toBase, type Expense, type WithId } from '@trackrr/core'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { Archive, ArchiveRestore, FileText, Pencil, Plus, Receipt, SearchX } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -11,7 +11,9 @@ import { InfoList, StatCard } from '@/components/InfoList'
 import { Money } from '@/components/Money'
 import { PageHeader } from '@/components/PageHeader'
 import { ArchivedBadge, ProjectStatusBadge } from '@/components/StatusBadge'
+import { TrendChart } from '@/components/TrendChart'
 import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { dateRange } from '@/lib/format'
 import { setArchived } from '@/lib/mutations'
@@ -30,7 +32,7 @@ export function ProjectDetailPage() {
   const { id = '' } = useParams()
   const org = useOrg()
   const user = useUser()
-  const { projects, clients, invoices, bills, expenses, loading } = useOrgData()
+  const { projects, clients, invoices, bills, expenses, payments, loading } = useOrgData()
   const today = useToday()
   const [editing, setEditing] = useState(false)
   const [expenseSheet, setExpenseSheet] = useState<{ existing: WithId<Expense> | null } | null>(null)
@@ -45,6 +47,13 @@ export function ProjectDetailPage() {
     () => computeFinancials({ invoices: projectInvoices, expenses: projectExpenses, bills: projectBills }, org.baseCurrency, today),
     [projectInvoices, projectExpenses, projectBills, org.baseCurrency, today],
   )
+  const trend = useMemo(() => {
+    const parents = new Set([...projectInvoices.map((i) => i.id), ...projectBills.map((b) => b.id)])
+    const projectPayments = payments.filter((p) => parents.has(p.invoiceId ?? p.billId ?? ''))
+    const records = { invoices: projectInvoices, expenses: projectExpenses, bills: projectBills, payments: projectPayments }
+    return monthlyTrend(records, org.baseCurrency, lastMonths(today, 12))
+  }, [projectInvoices, projectExpenses, projectBills, payments, org.baseCurrency, today])
+  const hasActivity = projectInvoices.length > 0 || projectExpenses.length > 0
   const client = project?.clientId ? clients.find((c) => c.id === project.clientId) : undefined
 
   const fieldLabels = useMemo(
@@ -180,6 +189,12 @@ export function ProjectDetailPage() {
               />
             </div>
           </section>
+
+          {hasActivity ? (
+            <Card className="p-5">
+              <TrendChart data={trend} currency={org.baseCurrency} />
+            </Card>
+          ) : null}
 
           <section>
             <div className="mb-3 flex items-center justify-between">

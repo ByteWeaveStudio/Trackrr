@@ -1,4 +1,4 @@
-import { can, PROJECT_STATUS_LABELS, PROJECT_STATUSES, sumInBase, toBase, type ProjectStatus } from '@trackrr/core'
+import { can, financialsByProject, PROJECT_STATUS_LABELS, PROJECT_STATUSES, sumInBase, toBase, type ProjectStatus } from '@trackrr/core'
 import { FolderKanban, Plus } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -12,13 +12,15 @@ import { Button } from '@/components/ui/button'
 import { dateRange } from '@/lib/format'
 import { useOrgData } from '@/org/OrgDataProvider'
 import { useOrg } from '@/org/OrgProvider'
+import { useToday } from '@/org/useToday'
 import { ProjectFormSheet } from './ProjectFormSheet'
 
 type View = 'all' | ProjectStatus | 'archived'
 
 export function ProjectsPage() {
   const org = useOrg()
-  const { projects, clients, loading } = useOrgData()
+  const { projects, clients, invoices, expenses, bills, loading } = useOrgData()
+  const today = useToday()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const [search, setSearch] = useState('')
@@ -38,6 +40,10 @@ export function ProjectsPage() {
     })
 
   const clientName = useMemo(() => new Map(clients.map((c) => [c.id, c.name])), [clients])
+  const fin = useMemo(
+    () => financialsByProject({ invoices, expenses, bills }, org.baseCurrency, today),
+    [invoices, expenses, bills, org.baseCurrency, today],
+  )
   const live = projects.filter((p) => !p.archived)
 
   const rows = useMemo(() => {
@@ -146,8 +152,25 @@ export function ProjectsPage() {
                   header: 'Budget',
                   align: 'right',
                   hideBelow: 'md',
-                  sortValue: (p) => (p.budget == null ? null : p.budget * p.fxRateToBase),
+                  sortValue: (p) => (p.budget == null ? null : toBase(p.budget, p.currency, org.baseCurrency, p.fxRateToBase)),
                   cell: (p) => <Money amount={p.budget} currency={p.currency} muted />,
+                },
+                {
+                  id: 'profit',
+                  header: `Profit (${org.baseCurrency})`,
+                  align: 'right',
+                  hideBelow: 'md',
+                  sortValue: (p) => fin.get(p.id)?.profit ?? 0,
+                  cell: (p) => {
+                    const f = fin.get(p.id)
+                    if (!f) return <span className="text-muted-foreground">—</span>
+                    return (
+                      <div>
+                        <Money amount={f.profit} currency={org.baseCurrency} className={f.profit < 0 ? 'text-negative' : ''} />
+                        {f.margin != null ? <p className="text-xs text-muted-foreground">{Math.round(f.margin * 100)}% margin</p> : null}
+                      </div>
+                    )
+                  },
                 },
                 {
                   id: 'value',
@@ -165,6 +188,7 @@ export function ProjectsPage() {
                     </td>
                     <td className="hidden sm:table-cell" />
                     <td className="hidden lg:table-cell" />
+                    <td className="hidden md:table-cell" />
                     <td className="hidden md:table-cell" />
                     <td className="px-4 py-2.5 text-right text-sm font-semibold">
                       <Money amount={total} currency={org.baseCurrency} />
